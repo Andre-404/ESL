@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "managed.h"
+#include "TCB.h"
 
 namespace gc::detail {
     class collector;
@@ -29,7 +30,7 @@ namespace gc::detail {
         std::thread _runner;
         std::atomic<int64_t> _external { 0 };
 
-        void runner(collector& gc);
+        void runner(collector& gc, tcb* t);
     public:
         cleanups() : _state(state::none) {}
         // The entry's id, 0 when the call is ignored

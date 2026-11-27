@@ -79,14 +79,15 @@ std::pair<size_t, size_t> cleanups::count() {
 }
 
 void cleanups::run(collector& gc) {
-    _runner = std::thread { &cleanups::runner, this, std::ref(gc) };
+    _runner = std::thread {
+        &cleanups::runner, this, std::ref(gc), gc.create_tcb(nullptr, 0)
+    };
 }
 
 // Blocked while it waits, so it never holds up a pause. Once woken it runs everything queued as a
 // running mutator, polling between cleanups, and only then waits again
-void cleanups::runner(collector& gc) {
+void cleanups::runner(collector& gc, tcb* t) {
     rpmalloc_thread_initialize();
-    auto t = gc.create_tcb(nullptr, 0);
     t->get_mark_info().track_stack((size_t)__builtin_frame_address(0));
     gc.thd_prologue(t);
     while (true) {
