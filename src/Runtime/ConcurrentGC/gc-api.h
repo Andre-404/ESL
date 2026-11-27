@@ -18,7 +18,8 @@ namespace gc {
     // Must be done once at the start of the program from a single thread
     void register_root(size_t* root);
     // Runs f with the thread blocked: pauses don't wait for it, and scan the frames that called this but
-    // not f's own, so f must not touch the heap. f must never move or clear its captures
+    // not f's own, so f must not load any references, but can touch general heap bytes
+    // f must never move or clear its captures
     void run_blocked(tcb_handle* handle, function_ref<void() const> f);
     // Blocks until a cycle that starts after the call completes
     void collect(tcb_handle* handle);
