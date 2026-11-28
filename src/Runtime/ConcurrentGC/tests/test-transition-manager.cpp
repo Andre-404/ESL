@@ -22,7 +22,7 @@ namespace {
     std::vector<std::unique_ptr<tcb>> make_tcbs(int n) {
         std::vector<std::unique_ptr<tcb>> v;
         v.reserve(n);
-        for (int i = 0; i < n; ++i) v.emplace_back(std::make_unique<tcb>(nullptr, 0));
+        for (int i = 0; i < n; ++i) v.emplace_back(std::make_unique<tcb>());
         return v;
     }
 
@@ -216,32 +216,13 @@ TEST(PostManagerTest, ThreadExitFromHasPendingRunsTaskThenDies) {
     EXPECT_EQ(t->load_state(), thd_state::dead);
 }
 
-TEST(PostManagerTest, PrologueWaitsUntilStateLeavesNeedStart) {
-    auto owners = make_tcbs(1);
-    auto* t = owners[0].get();
-    t->transition(thd_state::need_start);
-
-    post_manager pm;
-    std::atomic<bool> returned{false};
-    std::thread waiter([&]{ pm.prologue(t); returned.store(true); });
-
-    std::this_thread::sleep_for(30ms);
-    ASSERT_FALSE(returned.load());
-
-    t->transition(thd_state::running);
-    ASSERT_TRUE(wait_until([&]{ return returned.load(); }));
-    waiter.join();
-}
-
-TEST(PostManagerTest, FinishStwMovesHandshakingToBlockedAndNeedStartToRunning) {
-    auto owners = make_tcbs(4);
+TEST(PostManagerTest, FinishStwMovesHandshakingToBlocked) {
+    auto owners = make_tcbs(3);
     auto ptrs   = as_ptrs(owners);
 
     ptrs[0]->transition(thd_state::handshaking);
     ptrs[1]->transition(thd_state::handshaking);
-    ptrs[2]->transition(thd_state::need_start);
-    // ptrs[3] stays running - finish_stw asserts state is one of
-    // {handshaking, running, need_start}, so it's allowed.
+    // ptrs[2] stays running, finish_stw leaves it alone
 
     post_manager pm;
     pm.finish_stw(ptrs);
@@ -249,7 +230,6 @@ TEST(PostManagerTest, FinishStwMovesHandshakingToBlockedAndNeedStartToRunning) {
     EXPECT_EQ(ptrs[0]->load_state(), thd_state::blocked);
     EXPECT_EQ(ptrs[1]->load_state(), thd_state::blocked);
     EXPECT_EQ(ptrs[2]->load_state(), thd_state::running);
-    EXPECT_EQ(ptrs[3]->load_state(), thd_state::running);
 }
 
 

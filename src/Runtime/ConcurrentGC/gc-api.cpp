@@ -22,10 +22,12 @@ namespace gc {
     tcb_handle* create_tcb(void* start_args, size_t arg_cnt) {
         return GC->create_tcb(static_cast<size_t*>(start_args), arg_cnt);
     }
-    void init_thd(tcb_handle* handle, void* stack_start) {
+    std::span<size_t> init_thd(tcb_handle* handle, void* stack_start) {
         auto tcb = t(handle);
+        auto args = GC->thd_prologue(tcb);
+        // Only once running: a pause reads the stack of a blocked thread
         tcb->get_mark_info().track_stack((size_t)stack_start);
-        GC->thd_prologue(tcb);
+        return args;
     }
     void delete_tcb(tcb_handle* handle) { GC->delete_tcb(t(handle)); }
     void register_root(size_t* root) { GC->register_root(root); }

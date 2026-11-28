@@ -57,20 +57,6 @@ TEST(PlatformTest, X86WithRegsPushedPutsEveryCalleeSavedRegisterAboveSp) {
 #endif
 
 
-TEST(TcbHandleTest, TakeStartArgsReturnsConstructorValuesAndClears) {
-    std::array<size_t, 3> args{ 10, 20, 30 };
-    tcb_handle h{args.data(), static_cast<uint8_t>(args.size())};
-
-    auto [ptr, cnt] = h.take_start_args();
-    EXPECT_EQ(ptr, args.data());
-    EXPECT_EQ(cnt, args.size());
-
-    auto [ptr2, cnt2] = h.take_start_args();
-    EXPECT_EQ(ptr2, nullptr);
-    EXPECT_EQ(cnt2, 0u);
-}
-
-
 TEST(ThdMarkInfoTest, DefaultGetStackIsEmpty) {
     thd_mark_info info;
     EXPECT_TRUE(info.get_stack().empty());
@@ -105,13 +91,13 @@ TEST(ThdMarkInfoTest, WbBufGetSet) {
 
 
 TEST(TcbTest, DefaultStateIsRunning) {
-    tcb t{nullptr, 0};
+    tcb t;
     EXPECT_EQ(t.load_state(), thd_state::running);
     EXPECT_EQ(t.get_opcode(), 0u);
 }
 
 TEST(TcbTest, OpcodeRoundTrip) {
-    tcb t{nullptr, 0};
+    tcb t;
     t.set_opcode(7);
     EXPECT_EQ(t.get_opcode(), 7u);
     t.set_opcode(0);
@@ -119,13 +105,13 @@ TEST(TcbTest, OpcodeRoundTrip) {
 }
 
 TEST(TcbTest, TransitionPublishesNewState) {
-    tcb t{nullptr, 0};
+    tcb t;
     t.transition(thd_state::blocked);
     EXPECT_EQ(t.load_state(), thd_state::blocked);
 }
 
 TEST(TcbTest, TryTransitionRequiresMatchingExpected) {
-    tcb t{nullptr, 0};
+    tcb t;
     EXPECT_FALSE(t.try_transition(thd_state::blocked, thd_state::running)) << "expected mismatch must fail the CAS";
     EXPECT_EQ(t.load_state(), thd_state::running);
 
@@ -134,7 +120,7 @@ TEST(TcbTest, TryTransitionRequiresMatchingExpected) {
 }
 
 TEST(TcbTest, ArenaAccessibleByReference) {
-    tcb t{nullptr, 0};
+    tcb t;
     // Just confirm we can take a reference (the test arena shim is empty).
     arena& a = t.get_arena();
     (void)a;
@@ -142,16 +128,8 @@ TEST(TcbTest, ArenaAccessibleByReference) {
 }
 
 TEST(TcbTest, MarkInfoSurvivesAcrossTcb) {
-    tcb t{nullptr, 0};
+    tcb t;
     mark_buf buf;
     t.get_mark_info().set_wbbuf(&buf);
     EXPECT_EQ(t.get_mark_info().get_wbbuf(), &buf);
-}
-
-TEST(TcbTest, InheritsTcbHandle) {
-    size_t args[] = { 1, 2 };
-    tcb t{args, 2};
-    auto [ptr, cnt] = t.take_start_args();
-    EXPECT_EQ(ptr, args);
-    EXPECT_EQ(cnt, 2u);
 }

@@ -58,11 +58,8 @@ namespace {
             gc_flag = nullptr;
         }
 
-        tcb* make_tcb() {
-            auto t =  gc->create_tcb(nullptr, 0);
-            gc->thd_prologue(t);
-            return t;
-        }
+        // Blocked until the thread that runs it calls thd_prologue
+        tcb* make_tcb() { return gc->create_tcb(nullptr, 0); }
     };
 
 }
@@ -505,11 +502,8 @@ namespace {
             test_custom::hooks.reset();
         }
 
-        tcb* make_tcb() {
-            auto* t = gc->create_tcb(nullptr, 0);
-            gc->thd_prologue(t);
-            return t;
-        }
+        // Blocked until the thread that runs it calls thd_prologue
+        tcb* make_tcb() { return gc->create_tcb(nullptr, 0); }
 
         // alloc hands back raw storage; a managed has to be constructed in it or its state
         // byte is whatever the previous occupant of the slot left behind - which the marker
@@ -718,17 +712,13 @@ namespace {
     struct CopyingCycleTest : CollectorCycleTest {
         gc_tuning tuning() const override { return { .initial_heap = kInitialHeap, .min_copy_bytes = 0, .verify_heap = true }; }
 
-        // Three runs of 64 B blocks, a quarter of them live. The held object is left alone mid-run, so its run
-        // is the sparsest and every split of the copy into plans takes it, and compacting would move it.
-        // hold(t, root, park) runs on the only thread whose stack is scanned, and must call park from inside
-        // gc->run_blocked(t, ...) while it holds root's object. The run must stay put, payload included, while
-        // the list's other runs are copied
-        template<typename F> void expect_held_run_stays(F hold) {
-            constexpr int kRoots = 768, kHeld = kRoots / 6;
-            std::vector<size_t> roots(kRoots, 0);
+        static constexpr int kRoots = 768, kHeld = kRoots / 6;
+
+        // Three runs of 64 B blocks in roots, a quarter of them live. The held object is left alone mid-run, so its
+        // run is the sparsest and every split of the copy into plans takes it, and compacting would move it.
+        // Seeded on a thread that exits, so no stack points into the runs. Returns the held object's payload, all 0xab
+        uint8_t* seed_held(std::vector<size_t>& roots) {
             for (auto& r : roots) gc->register_root(&r);
-            // On a thread that exits, so only the holder's stack points into the runs. data lives on this
-            // thread, which no pause scans
             uint8_t* data = nullptr;
             auto* s = make_tcb();
             std::thread { [&, t = s] {
@@ -741,6 +731,28 @@ namespace {
             auto* run = pg_meta::head_from_ptr((void*)roots[kHeld]);
             for (int i = 0; i < kRoots; ++i)
                 if (i != kHeld && pg_meta::head_from_ptr((void*)roots[i]) == run) roots[i] = 0;
+            return data;
+        }
+        // Churn stays out of the 64 B class, which leaves its runs stranded and copied
+        void churn_until_copied() {
+            auto* c = make_tcb();
+            std::thread { [&, t = c] {
+                gc->thd_prologue(t);
+                for (int i = 0; i < 400'000 && gc->stats().cycles < 40 && !gc->stats().copied_bytes; ++i) {
+                    ASSERT_NE(fresh(128, t), nullptr);
+                    poll(t);
+                }
+                gc->delete_tcb(t);
+            } }.join();
+        }
+
+        // hold(t, root, park) runs on the only thread whose stack is scanned, and must call park from inside
+        // gc->run_blocked(t, ...) while it holds root's object. The run must stay put, payload included, while
+        // the list's other runs are copied
+        template<typename F> void expect_held_run_stays(F hold) {
+            std::vector<size_t> roots(kRoots, 0);
+            // data lives on this thread, which no pause scans
+            auto* data = seed_held(roots);
             auto orig = roots;
 
             std::atomic<bool> parked { false }, copied { false };
@@ -763,16 +775,7 @@ namespace {
                 gc->delete_tcb(t);
             } };
             parked.wait(false);
-            // Churn stays out of the 64 B class, which leaves its runs stranded and copied
-            auto* c = make_tcb();
-            std::thread { [&, t = c] {
-                gc->thd_prologue(t);
-                for (int i = 0; i < 400'000 && gc->stats().cycles < 40 && !gc->stats().copied_bytes; ++i) {
-                    ASSERT_NE(fresh(128, t), nullptr);
-                    poll(t);
-                }
-                gc->delete_tcb(t);
-            } }.join();
+            churn_until_copied();
             copied = true;
             copied.notify_one();
             holder.join();
@@ -1049,6 +1052,31 @@ namespace {
         auto obj = reinterpret_cast<tagged*>(word);
         return obj->get_type_id() == 7 ? obj->id : ~0ull;
     }
+}
+
+// A thread that hasn't started is blocked, and its start args are its only roots. Cycles run without it, and
+// what only its arg points to survives them in place while the runs around it are copied. args lives on this
+// thread, which no pause scans
+TEST_F(CopyingCycleTest, WhatANotStartedThreadWasGivenSurvivesInPlace) {
+    std::vector<size_t> roots(kRoots, 0);
+    auto* data = seed_held(roots);
+    size_t args[1] = { std::exchange(roots[kHeld], 0) };
+    auto orig = roots;
+    auto* n = gc->create_tcb(args, 1);
+    churn_until_copied();
+    EXPECT_GT(gc->stats().copied_bytes, 0u);
+
+    std::thread { [&] {
+        auto got = gc->thd_prologue(n);
+        ASSERT_EQ(got.data(), args);
+        ASSERT_EQ(got.size(), 1u);
+        EXPECT_EQ((uint8_t*)read_word(got[0]) + 8, data) << "the arg's object moved";
+        EXPECT_EQ(std::count(data, data + 56, 0xab), 56);
+        int moved = 0;
+        for (int i = 0; i < kRoots; ++i) moved += (size_t)read_word(roots[i]) != orig[i];
+        EXPECT_GT(moved, 0) << "nothing moved, so nothing shows the pin is what kept the arg's object";
+        gc->delete_tcb(n);
+    } }.join();
 }
 
 TEST_F(CollectorCycleTest, CleanupRunsOnceOnTheRunnerAfterItsObjectDies) {

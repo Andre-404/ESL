@@ -50,14 +50,11 @@ namespace gc::detail {
             return vec;
         }
 
-        // Threads that were allocated during stw will need to be manually started, and handshaked threads need to return to blocked
-        // [possible transitions]: handshaking -> blocked, need_start -> running (both safe)
+        // Handshaked threads, and those created during stw, return to blocked
+        // [possible transitions]: handshaking -> blocked (safe)
         void finish_stw(auto snapshot) {
-            for (tcb* t : snapshot) {
-                auto state = t->load_state();
-                if (state == thd_state::handshaking) t->transition(thd_state::blocked);
-                else if (state == thd_state::need_start) t->transition(thd_state::running);
-            }
+            for (tcb* t : snapshot)
+                if (t->load_state() == thd_state::handshaking) t->transition(thd_state::blocked);
         }
 
         // These function don't depend on registry lock, functions above do
@@ -118,11 +115,6 @@ namespace gc::detail {
         void thread_exit(tcb* t, F&& exec) {
             t->get_mark_info().untrack_stack();
             leave_running(t, thd_state::dead, exec);
-        }
-
-        void prologue(tcb* t) const {
-            // There is no way to go back to need_start so no worry about ABA problem, standard says this won't spuriously fail
-            t->wait_transition(thd_state::need_start);
         }
 
         // Called by threads after they complete their pending task, or by the gc thread

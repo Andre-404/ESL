@@ -63,14 +63,11 @@ size_t collector::stw_mark(std::span<tcb*> owned, stw_role role) {
 
     size_t snapshot = 0;
     if (role == stw_role::collector) {
+        scan_temp_roots(true);
         // Safe to scan roots because all mutators are stopped
-        for (auto [tcb, sp] : _temp_roots)
-            _marker.scan_words({ sp }, true, get_obj_base());
         _marker.scan_globals(_roots);
         _marker.scan_roots(_cleanups.keepalive_slots());
         snapshot = _alloc_sz.load();
-        // Every thread has stopped at this point so this is safe to do
-        _gc_flag.store((uint8_t)gc_state::none, std::memory_order_release);
     }
 
     while (_marker.trace_n(config::trace_batch * 1024)) {}
@@ -106,6 +103,8 @@ void collector::stw_copy(std::span<tcb*> owned, stw_role role) {
 void collector::stw_prune(std::span<tcb*> owned, stw_role role) {
     auto _ = _metrics.time(gc_metrics::phase::sweep);
     mutate_all(owned, role, prune_pgs_fn());
+    // Mutators leave at this gate. Until then thd_prologue holds back a new thread, which finish_stw releases
+    if (role == stw_role::collector) _gc_flag.store((uint8_t)gc_state::none, std::memory_order_release);
     _gate.arrive_and_wait();
 }
 
@@ -144,6 +143,12 @@ void collector::concurrent_mark() {
     _marker.scan_roots(_cleanups.keepalive_slots());
 
     while (_marker.trace_n(config::trace_batch) && !_collection_req.is_express()) {}
+}
+
+void collector::scan_temp_roots(bool pin) {
+    _tcb_registry.under_lock([&] {
+        for (auto [t, args] : _temp_roots) _marker.scan_words({ args }, pin, get_obj_base());
+    });
 }
 
 size_t collector::worker_stw() {
@@ -256,11 +261,13 @@ int64_t collector::add_cleanup(managed* tracked, size_t cleanup, size_t arg, siz
     return id;
 }
 
-void collector::thd_prologue(tcb *t) {
+std::span<size_t> collector::thd_prologue(tcb *t) {
     rpmalloc_thread_initialize();
-    _thd_state_mngr.prologue(t);
-    _tcb_registry.under_lock([&](){ _temp_roots.erase(t); });
+    _thd_state_mngr.exit_blocked(t);
+    std::span<size_t> args;
+    _tcb_registry.under_lock([&](){ args = _temp_roots.extract(t).mapped(); });
     reload_color();
+    return args;
 }
 
 void collector::block(tcb *t) {
@@ -288,15 +295,14 @@ void collector::with_stack_end(tcb *t, function_ref<void() const> f) {
     reload_color();
 }
 
-tcb *collector::create_tcb(size_t *start_args, uint8_t args_cnt) {
-    auto t = new (rpmalloc(sizeof(tcb))) tcb { start_args, args_cnt };
+tcb *collector::create_tcb(size_t *start_args, size_t args_cnt) {
+    auto t = new (rpmalloc(sizeof(tcb))) tcb {};
     _tcb_registry.add(t, [&]() {
-        // Threads created during stw will be paused and needs to be started manually
-        if (state_is(gc_state::stw)) {
-            t->transition(thd_state::need_start);
-            _temp_roots.insert_or_assign(t, std::span<size_t>{ start_args, args_cnt });
-        }
-
+        // If we're in stw state then all the handshake requests have already been sent out
+        // And this thread didn't receive any requests because it was just made
+        // so start it in handshake and wait for stw end
+        t->transition(state_is(gc_state::stw) ? thd_state::handshaking : thd_state::blocked);
+        _temp_roots.insert_or_assign(t, std::span<size_t>{ start_args, args_cnt });
         t->get_mark_info().set_wbbuf(_marker.get_buf());
     });
     return t;

@@ -88,8 +88,8 @@ void cleanups::run(collector& gc) {
 // running mutator, polling between cleanups, and only then waits again
 void cleanups::runner(collector& gc, tcb* t) {
     rpmalloc_thread_initialize();
-    t->get_mark_info().track_stack((size_t)__builtin_frame_address(0));
     gc.thd_prologue(t);
+    t->get_mark_info().track_stack((size_t)__builtin_frame_address(0));
     while (true) {
         gc.run_blocked(t, [&] { _state.wait(state::none, std::memory_order_acquire); });
         auto _ = state::queued;

@@ -150,7 +150,7 @@ EXPORT void create_new_thd(wrapper llvmWrapper, int64_t* alloca, int64_t argc){
     memcpy(mem, alloca, argc*sizeof(Value));
     auto tcb = gc::create_tcb(mem, argc);
     pthread_t p;
-    // The tcb is already registered, and a thread that never runs would hold up every later pause
+    // The tcb is already registered, and a thread that never runs would keep its args alive for good
     if (auto err = pthread_create(&p, nullptr, llvmWrapper, tcb)) {
         fmt::print(stderr, "Failed to create a thread: {}\n", std::strerror(err));
         std::abort();
@@ -158,11 +158,12 @@ EXPORT void create_new_thd(wrapper llvmWrapper, int64_t* alloca, int64_t argc){
     pthread_detach(p);
 }
 
-EXPORT void thd_init(uintptr_t* frameAddr, gc::tcb_handle* handle){
+EXPORT void thd_init(uintptr_t* frameAddr, gc::tcb_handle* handle, int64_t* args){
     gc::set_tcb(handle);
-    gc::init_thd(handle, frameAddr);
-    auto [args, _] = handle->take_start_args();
-    if (args) rpfree(args);
+    auto start = gc::init_thd(handle, frameAddr);
+    if (start.empty()) return;
+    memcpy(args, start.data(), start.size_bytes());
+    rpfree(start.data());
 }
 
 EXPORT void thd_destruct(){

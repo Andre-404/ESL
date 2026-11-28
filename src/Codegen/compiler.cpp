@@ -55,7 +55,7 @@ llvm::orc::ThreadSafeModule Compiler::compile(std::shared_ptr<CFG::Function> _co
     pastAllocas([this](auto& tb)  {
         auto val = tb.CreateIntrinsic(tb.getPtrTy(), llvm::Intrinsic::frameaddress, {tb.getInt32(0)});
         auto res = tb.CreateCall(safeGetFunc("gc_init"), {_bridge.gc_flag()});
-        tb.CreateCall(safeGetFunc("thd_init"), { val, res });
+        tb.CreateCall(safeGetFunc("thd_init"), { val, res, llvm::ConstantPointerNull::get(tb.getPtrTy()) });
         for(auto strObj : _ct.ESL_strings()) {
             tb.CreateCall(safeGetFunc("intern_str"), { strObj });
         }
@@ -1481,17 +1481,17 @@ llvm::Function* Compiler::createThreadWrapper(llvm::FunctionType* funcType, int 
 
     llvm::BasicBlock* BB = llvm::BasicBlock::Create(*ctx, "entry", fn);
     builder.SetInsertPoint(BB);
-    // Loads arguments from memory passed to wrapper, must load all args before threadInit is called since that function frees the memory
-    auto base = builder.CreateLoad(builder.getPtrTy(), fn->getArg(0));
+    // thd_init copies the func ptr and args here, into the frame the gc scans from then on
+    auto base = builder.CreateAlloca(builder.getInt64Ty(), builder.getInt32(numArgs + 1), "args");
+    llvm::Value* frameAddr = builder.CreateIntrinsic(builder.getPtrTy(), llvm::Intrinsic::frameaddress, {builder.getInt32(0)});
+    builder.CreateCall(safeGetFunc("thd_init"), { frameAddr, fn->getArg(0), base });
+
     vector<llvm::Value*>args;
     for(int i = 0; i < numArgs; i++){
         llvm::Value* gep = builder.CreateConstInBoundsGEP1_32(_tyhelp.getESLValType(), base, i + 1);
         args.push_back(builder.CreateLoad(_tyhelp.getESLValType(), gep));
     }
     llvm::Value* funcPtr = builder.CreateLoad(builder.getPtrTy(), base);
-
-    llvm::Value* frameAddr = builder.CreateIntrinsic(builder.getPtrTy(), llvm::Intrinsic::frameaddress, {builder.getInt32(0)});
-    builder.CreateCall(safeGetFunc("thd_init"), { frameAddr, fn->getArg(0) });
 
     builder.CreateCall(funcType, funcPtr, args);
 

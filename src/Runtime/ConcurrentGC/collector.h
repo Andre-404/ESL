@@ -39,6 +39,7 @@ namespace gc::detail {
         sync_point _gate;
         std::mutex _root_mtx;
         std::vector<size_t*> _roots;
+        // Start args of the threads that haven't started yet
         std::unordered_map<tcb*, std::span<size_t>> _temp_roots;
 
         marker _marker;
@@ -99,6 +100,7 @@ namespace gc::detail {
         size_t stw(std::span<tcb*> owned, stw_role role);
 
         void concurrent_mark();
+        void scan_temp_roots(bool pin);
         size_t worker_stw();
         void mutator_stw(tcb* handle);
         void collect_metrics();
@@ -134,13 +136,15 @@ namespace gc::detail {
             _collection_req.shutdown();
             _worker.join();
         }
-        void thd_prologue(tcb* handle);
+        // Leaves blocked, where create_tcb starts a thread, and hands back its start args: from here only
+        // the caller holds them, so they must be on its tracked stack before it polls
+        std::span<size_t> thd_prologue(tcb* handle);
         // Runs f with the thread blocked: pauses don't wait for it, stack/reg info is frozen on the stack
         // and scanned by the marker in the event of a gc cycle
         // For this reason f must not access any references on the heap since they might be moved,
         // and what it uses must stay reachable from the calling frames (see gc::run_blocked)
         void run_blocked(tcb* handle, function_ref<void() const> f);
-        tcb* create_tcb(size_t* start_args, uint8_t args_cnt);
+        tcb* create_tcb(size_t* start_args, size_t args_cnt);
         void delete_tcb(tcb* handle);
 
         void flush_wbbuf(tcb* handle);

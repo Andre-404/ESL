@@ -25,8 +25,9 @@ constexpr size_t align_to(size_t off, size_t align) { return (off + align - 1) &
 
 using thd_state_t = std::atomic<gc::detail::thd_state>;
 
-// gc::detail::tcb derives from gc::tcb_handle and declares _thd_state first, then _mark_info.
-constexpr size_t tcb_state_off = align_to(sizeof(gc::tcb_handle), alignof(thd_state_t));
+// gc::detail::tcb derives from gc::tcb_handle, empty so it takes no space, and declares _thd_state first, then _mark_info.
+static_assert(std::is_empty_v<gc::tcb_handle>);
+constexpr size_t tcb_state_off = 0;
 constexpr size_t tcb_mark_info_off = align_to(tcb_state_off + sizeof(thd_state_t), alignof(gc::detail::thd_mark_info));
 // _wbbuf is thd_mark_info's first member, so the buffer pointer sits at the start of _mark_info.
 constexpr size_t tcb_wbbuf_off = tcb_mark_info_off;
@@ -38,7 +39,7 @@ constexpr size_t markbuf_data_off = markbuf_cnt_off + sizeof(size_t);
 constexpr size_t markbuf_capacity = (sizeof(gc::detail::mark_buf) - markbuf_data_off) / sizeof(gc::managed*);
 
 static_assert(
-    tcb_state_off == 16 && tcb_wbbuf_off == 24,
+    tcb_state_off == 0 && tcb_wbbuf_off == 8,
     "TCB layout moved; the IR emitted by safepoint_poll/gc_write_barrier follows automatically, "
     "but check that nothing else assumed the old offsets"
 );
@@ -390,8 +391,8 @@ void runtime_bridge::declare_runtime_functions() {
     newThd->addParamAttr(1, llvm::Attribute::ReadOnly);
     newThd->addParamAttr(1, no_capture(c));
 
-    // frame address, the tcb handle handed over by create_new_thd
-    declare("thd_init", voidTy, { ptr, ptr }, { llvm::Attribute::NoUnwind });
+    // frame address, the tcb handle handed over by create_new_thd, the slots it copies the start args to
+    declare("thd_init", voidTy, { ptr, ptr, ptr }, { llvm::Attribute::NoUnwind });
     declare("thd_destruct", voidTy, {}, { llvm::Attribute::NoUnwind });
 
     // Only reached once the write barrier's buffer is full

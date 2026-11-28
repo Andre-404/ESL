@@ -10,7 +10,7 @@ using namespace gc::detail;
 
 TEST(TcbRegistryTest, AddInsertsAndUnderLockCallbackFires) {
     tcb_registry reg;
-    tcb t{nullptr, 0};
+    tcb t;
 
     bool callback_ran = false;
     reg.add(&t, [&] { callback_ran = true; });
@@ -24,7 +24,7 @@ TEST(TcbRegistryTest, AddInsertsAndUnderLockCallbackFires) {
 
 TEST(TcbRegistryTest, RemoveErases) {
     tcb_registry reg;
-    tcb t{nullptr, 0};
+    tcb t;
     reg.add(&t, []{});
     reg.remove(&t, []{});
 
@@ -37,7 +37,7 @@ TEST(TcbRegistryTest, RemoveErases) {
 TEST(TcbRegistryTest, WithSnapshotSeesAllRegisteredTcbs) {
     tcb_registry reg;
     std::vector<tcb*> tcbs;
-    for (int i = 0; i < 16; ++i) tcbs.push_back(new tcb { nullptr, 0 });
+    for (int i = 0; i < 16; ++i) tcbs.push_back(new tcb {});
     for (auto& t : tcbs) reg.add(t, []{});
 
     reg.with_snapshot([&](auto& set) {
@@ -56,7 +56,7 @@ TEST(TcbRegistryTest, ConcurrentAddRemoveDoesNotCorruptRegistry) {
 
     std::vector<std::vector<tcb*>> per_thread(kThreads);
     for (auto& v : per_thread) {
-        for (int i = 0; i < kPerThread; ++i) v.push_back(new tcb { nullptr, 0 });
+        for (int i = 0; i < kPerThread; ++i) v.push_back(new tcb {});
     }
 
     std::vector<std::thread> threads;
