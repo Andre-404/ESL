@@ -57,6 +57,5 @@ namespace gc {
         if (tcb->get_mark_info().get_wbbuf()->push(obj)) GC->flush_wbbuf(tcb);
     }
     void poll_safepoint(tcb_handle* handle) { GC->poll(t(handle)); }
-    void exec_at_safepoint(tcb_handle* handle) { GC->process_pending(t(handle)); }
     void push_wbbuf(tcb_handle* handle) { GC->flush_wbbuf(t(handle)); }
 }

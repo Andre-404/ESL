@@ -16,7 +16,7 @@
 #define EXPORT extern "C" DLLEXPORT
 
 EXPORT NOINLINE void safepoint(){
-    gc::exec_at_safepoint(gc::read_tcb());
+    gc::poll();
 }
 
 enum class runtimeErrorType : uint8_t{
@@ -77,7 +77,11 @@ EXPORT void rt_error(const char* msg, uint8_t errType, uint64_t val1, uint64_t v
 }
 // Both values are known to be strings
 EXPORT Value str_add(Value lhs, Value rhs){
-    return encodeObj(asString(lhs)->concat(asString(rhs)));
+    auto l = asString(lhs), r = asString(rhs);
+    // A string's size is 32 bits, and concat adds the terminator to it in 32 bits too
+    if (uint64_t(l->sz()) + r->sz() >= UINT32_MAX)
+        rt_error("Concatenation result is too long, a string holds less than 4 GiB.", +runtimeErrorType::PLAIN, 0, 0, 0);
+    return encodeObj(l->concat(r));
 }
 
 EXPORT Value str_cmp(Value lhs, Value rhs){

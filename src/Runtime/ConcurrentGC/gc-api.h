@@ -41,6 +41,9 @@ namespace gc {
     // If needs_zeroing is false, the constructor must make sure that the entire object is setup in the constructor
     // (meaning there the tracer cannot possibly reach stale memory)
     // memory fence is required to publish everything the object wrote to its header
+    // A zeroed object over 256 KiB polls between memset chunks, so a cycle can mark it while it still reads as
+    // managed::unbuilt_type and never trace it: its constructor barriers every reference it stores, as an
+    // object allocated black does
     template<typename T, typename... Args>
     [[nodiscard]] T* make_gc(tcb_handle* handle, size_t extra_bytes, Args&&... args) {
         static_assert(std::is_base_of_v<managed, T>);
@@ -54,8 +57,5 @@ namespace gc {
 
     void write_barrier(tcb_handle* handle, managed* obj);
     void poll_safepoint(tcb_handle* handle);
-    // These two functions exist because their check will be inlined into llvm for better perf
-    // But the above functions are still needed for some parts of ESL's object handling
-    void exec_at_safepoint(tcb_handle* handle);
     void push_wbbuf(tcb_handle* handle);
 }

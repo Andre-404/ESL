@@ -31,9 +31,10 @@ namespace gc::detail {
 
             auto pg = pg_meta::head_from_ptr(obj);
             auto won = pg->record_mark(obj);
-            // Only a won mark reads the object
-            if (force_pin || (won && obj_is_pinned(obj))) [[unlikely]] pg->pin();
-            return __builtin_unpredictable(won && obj_traceable(obj));
+            // Only a won mark reads the object, and only once it's built (managed::unbuilt_type)
+            auto read = won && obj->is_built();
+            if (force_pin || (read && obj_is_pinned(obj))) [[unlikely]] pg->pin();
+            return __builtin_unpredictable(read && obj_traceable(obj));
         }
         // Swaps buf for an empty one once it fills
         [[gnu::always_inline, gnu::hot]] void push_obj(mark_buf*& buf, managed* obj, bool force_pin = false) {
@@ -82,7 +83,7 @@ namespace gc::detail {
 
                     if (obj) push_obj(buf, obj, pin);
                     // prev + size to help filter out atleast some false reports
-                    if (prev && prev != obj && (uint8_t*)prev + obj_size(prev) == p)
+                    if (prev && prev != obj && prev->is_built() && (uint8_t*)prev + obj_size(prev) == p)
                         push_obj(buf, prev, pin);
                 }
             push_buf(buf);

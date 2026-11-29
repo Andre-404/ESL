@@ -107,6 +107,7 @@ namespace gc::detail {
         uint64_t* end_cycle(size_t alloc_snapshot);
 
         void concurrent_loop();
+        void process_pending(tcb* handle);
         void handle_pending(tcb* handle);
         void block(tcb* handle);
         // Pushes the callee-saved registers, sets the stack end below them and runs f
@@ -156,7 +157,6 @@ namespace gc::detail {
 
         managed* alloc(size_t sz, tcb* handle);
 
-        void process_pending(tcb* handle);
         void poll(tcb* handle) {
             if (handle->load_state() == thd_state::has_pending) process_pending(handle);
         }

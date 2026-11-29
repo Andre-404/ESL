@@ -34,7 +34,7 @@ std::vector<violation> heap_verifier::check() {
                 auto obj = (managed*)(run->get_data() + i * run->block_sz());
                 if (!(run->load_alloc_word(i) & (1ull << i % 64)))
                     found.push_back({ violation::unallocated, obj, nullptr });
-                else if (obj_traceable(obj))
+                else if (obj->is_built() && obj_traceable(obj))
                     obj_trace(obj, [&](managed* ref) { check_ref(obj, ref); });
             });
     }

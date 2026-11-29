@@ -417,3 +417,26 @@ TEST_F(MarkerTest, PushBufRecyclesEmptyBufs) {
     EXPECT_TRUE(recycled.count(x));
     EXPECT_TRUE(recycled.count(y));
 }
+// Bug 51: a zeroed cell a cycle reaches before its constructor runs gets marked, but the customization
+// is never asked about it
+TEST_F(MarkerTest, AnUnbuiltCellIsMarkedButNeverAskedAbout) {
+    test_page rp{64};
+    managed* obj = rp.construct(0, managed::unbuilt_type);
+    int asked = 0;
+    test_custom::hooks.obj_traceable = [&](managed*) { asked++; return true; };
+    test_custom::hooks.obj_size = [&](managed*) { asked++; return size_t{64}; };
+    test_custom::hooks.obj_is_pinned = [&](managed*) { asked++; return false; };
+
+    // The cell, and a word one past its end
+    auto base = reinterpret_cast<uint8_t*>(obj);
+    std::vector<size_t> stack_words = { size_t(base), size_t(base + 64) };
+    thd_mark_info info;
+    fake_stack fs(info, stack_words);
+    marker m;
+    m.scan_words({info.get_stack()}, false, [&](uint8_t* p) -> managed* {
+        return p >= base && p < base + 64 ? obj : nullptr;
+    });
+
+    EXPECT_EQ(rp.pg()->compute_live(), 1u);
+    EXPECT_EQ(asked, 0);
+}

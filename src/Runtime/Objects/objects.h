@@ -12,10 +12,11 @@
 namespace object {
     using trace_fn = function_ref<void(gc::managed*)>;
 
-    // Right now we are limited to 16 objects that can be exposed to ESL because of how we encode
-    // objects into NaN boxed values (low 4 bits are used to encode the obj type)
+    // Right now we are limited to 15 objects that can be exposed to ESL because of how we encode
+    // objects into NaN boxed values (low 4 bits are used to encode the obj type, and 0 is the
+    // collector's gc::managed::unbuilt_type)
     enum class rt_type : uint8_t {
-        STRING,
+        STRING = 1,
         CLOSURE,
         INSTANCE,
         ARRAY,
