@@ -53,6 +53,18 @@ TEST(TstackTest, LfPopUnlinksPoppedNode) {
     EXPECT_EQ(top->next(), nullptr);
 }
 
+TEST(TstackTest, TakeAllReturnsTheListAndEmptiesTheStack) {
+    tstack<Item> s;
+    EXPECT_EQ(s.lf_take_all(), nullptr);
+    Item a{1}, b{2};
+    s.lfpush(&a);
+    s.lfpush(&b);
+    Item* list = s.lf_take_all();
+    ASSERT_EQ(list, &b);
+    EXPECT_EQ(list->next(), &a);
+    EXPECT_EQ(s.lfpop(), nullptr);
+}
+
 TEST(TstackTest, ConcurrentPushPreservesAllItems) {
     constexpr int kThreads = 8;
     constexpr int kPerThread = 1000;

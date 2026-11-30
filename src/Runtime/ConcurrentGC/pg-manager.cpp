@@ -42,7 +42,7 @@ std::generator<pg_meta*> pg_manager::runs() {
 }
 
 void pg_manager::free_pgs() {
-    auto wl = _pending_free.lf_reset_head(nullptr);
+    auto wl = _pending_free.lf_take_all();
     size_t lo = ~size_t(0), hi = 0;
     while (wl) {
         auto pg = wl;

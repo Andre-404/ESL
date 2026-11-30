@@ -38,7 +38,7 @@ namespace gc::detail {
         void push_empty(mark_buf*);
         mark_buf* pop_empty();
 
-        // Empty bufs are freed after stw to prevent use after free in tstack
+        // Frees empty bufs above the limit. Safe at any time: only a pop reads a node, and pops exclude each other
         void remove_empty();
     };
 }
