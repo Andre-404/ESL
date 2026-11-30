@@ -8,6 +8,9 @@
 
 using namespace gc::detail;
 
+// remove() hands the tcb to the registry, which rpfrees it, so allocate like create_tcb
+static tcb* make_tcb() { return new (rpmalloc(sizeof(tcb))) tcb {}; }
+
 TEST(TcbRegistryTest, AddInsertsAndUnderLockCallbackFires) {
     tcb_registry reg;
     tcb t;
@@ -24,13 +27,13 @@ TEST(TcbRegistryTest, AddInsertsAndUnderLockCallbackFires) {
 
 TEST(TcbRegistryTest, RemoveErases) {
     tcb_registry reg;
-    tcb t;
-    reg.add(&t, []{});
-    reg.remove(&t, []{});
+    auto t = make_tcb();
+    reg.add(t, []{});
+    reg.remove(t, []{});
 
     reg.with_snapshot([&](auto& set) {
         EXPECT_EQ(set.size(), 0u);
-        EXPECT_FALSE(set.count(&t));
+        EXPECT_FALSE(set.count(t));
     });
 }
 
@@ -56,17 +59,14 @@ TEST(TcbRegistryTest, ConcurrentAddRemoveDoesNotCorruptRegistry) {
 
     std::vector<std::vector<tcb*>> per_thread(kThreads);
     for (auto& v : per_thread) {
-        for (int i = 0; i < kPerThread; ++i) v.push_back(new tcb {});
+        for (int i = 0; i < kPerThread; ++i) v.push_back(make_tcb());
     }
 
     std::vector<std::thread> threads;
     for (int t = 0; t < kThreads; ++t) {
         threads.emplace_back([&, t] {
             for (auto& tt : per_thread[t]) reg.add(tt, []{});
-            for (auto& tt : per_thread[t]) {
-                reg.remove(tt, []{});
-                delete tt;
-            }
+            for (auto& tt : per_thread[t]) reg.remove(tt, []{});
         });
     }
     for (auto& th : threads) th.join();
