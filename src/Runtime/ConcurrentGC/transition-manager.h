@@ -54,7 +54,8 @@ namespace gc::detail {
         // [possible transitions]: handshaking -> blocked (safe)
         void finish_stw(auto snapshot) {
             for (tcb* t : snapshot)
-                if (t->load_state() == thd_state::handshaking) t->transition(thd_state::blocked);
+                if (t->load_state() == thd_state::handshaking)
+                    t->transition(thd_state::blocked);
         }
 
         // These function don't depend on registry lock, functions above do

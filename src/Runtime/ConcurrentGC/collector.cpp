@@ -325,13 +325,13 @@ void collector::delete_tcb(tcb *t) {
     });
     // Only attempt to leave after handing over resources
     _thd_state_mngr.thread_exit(t, [&](tcb* thd) { handle_pending(thd); });
+    // Importantly, we DONT free the thread because the collector thread might be trying to notify it
+    // remove queues it for freeing at the next snapshot
     _tcb_registry.remove(t, [&]() {
         // Guaranteed to be a valid buf
         _marker.push_buf(mark_info.get_wbbuf());
         mark_info.set_wbbuf(nullptr);
     });
-    // Safe to do since we removed it under lock
-    rpfree(t);
     rpmalloc_thread_finalize();
 }
 
