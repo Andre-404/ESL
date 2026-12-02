@@ -39,7 +39,7 @@ namespace gc::detail::os {
     }
 
     bool decommit(void* addr, std::size_t bytes) {
-        return VirtualAlloc(addr, bytes, MEM_DECOMMIT, PAGE_READWRITE) != nullptr;
+        return VirtualFree(addr, bytes, MEM_DECOMMIT) != 0;
     }
 
     // MEM_RELEASE frees the whole reservation and requires a zero length, so `bytes` goes

@@ -317,14 +317,15 @@ void collector::delete_tcb(tcb *t) {
     // we hand any live objects off to global storage before the transition.
     auto& arena = t->get_arena();
     arena.flush_alloc_caches();
-    // Debt under debt_trigger would die with the thread, and short-lived threads would never trigger a cycle
-    if (auto debt = arena.get_debt(); debt > 0) alloc_update(t, debt);
     arena.mutate_owned([&](pg_meta* start) {
         _pg_manager.transfer_ownership(start);
         return nullptr;
     });
     // Only attempt to leave after handing over resources
     _thd_state_mngr.thread_exit(t, [&](tcb* thd) { handle_pending(thd); });
+    // Debt under debt_trigger would die with the thread, and short-lived threads would never trigger a cycle.
+    // The tcb is charged too, only the next cycle frees it. Dead, so no pause hands the charge back
+    alloc_update(t, arena.get_debt() + sizeof(tcb));
     // Importantly, we DONT free the thread because the collector thread might be trying to notify it
     // remove queues it for freeing at the next snapshot
     _tcb_registry.remove(t, [&]() {

@@ -952,6 +952,17 @@ TEST_F(CollectorCycleTest, ThreadsThatExitUnderTheDebtTriggerStillDriveCycles) {
     EXPECT_GT(gc->stats().cycles, 0u);
 }
 
+// Only a cycle's snapshot frees a dead tcb, so threads that never allocate have to drive cycles with their tcbs alone
+TEST_F(CollectorCycleTest, ThreadsThatNeverAllocateStillDriveCycles) {
+    constexpr size_t kThreads = 2 * kInitialHeap / sizeof(tcb);
+    for (size_t i = 0; i < kThreads; ++i) {
+        auto* t = make_tcb();
+        std::thread { [&, t] { gc->thd_prologue(t); gc->delete_tcb(t); } }.join();
+    }
+    for (int i = 0; i < 200 && gc->stats().cycles == 0; ++i) std::this_thread::sleep_for(10ms);
+    EXPECT_GT(gc->stats().cycles, 0u);
+}
+
 // The pause that finds a block dead fills it, so a dangling read sees the poison rather than a new tenant.
 // No allocation follows the collect, so nothing has reused the block when it's read
 TEST_F(CollectorCycleTest, VerifierPoisonsWhatDied) {
