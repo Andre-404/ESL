@@ -34,6 +34,9 @@ namespace gc {
     int64_t add_cleanup(managed* tracked, size_t cleanup, size_t arg, size_t external_bytes = 0);
     // True if the cleanup was registered and now never runs. Finds only cleanups whose object is alive
     bool remove_cleanup(int64_t id);
+    // Stack that can be used for coroutines, never moved, and scanned conservativly
+    void* alloc_stack(size_t bytes);
+    void free_stack(void* base, size_t bytes);
     namespace detail {
         [[nodiscard]] managed* alloc(size_t sz, tcb_handle* handle, bool zero);
     }

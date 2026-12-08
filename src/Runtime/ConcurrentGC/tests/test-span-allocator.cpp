@@ -199,6 +199,20 @@ TEST(PgAllocatorTest, RecycledPageGetsACleanPgMetaHeader) {
         ASSERT_EQ(again->load_alloc_word(i) & (1ull << (i % 64)), 0ull) << "slot " << i;
 }
 
+// A run's header comes down with it, so a span handed out where a run was reads as no run at all
+TEST(PgAllocatorTest, SpanOverAFreedRunHasNoActiveHeader) {
+    pg_allocator pa;
+    auto* pg = pa.alloc_pg(64, config::small_obj_pgs, true);
+    ASSERT_NE(pg, nullptr);
+    pa.free_pgs(pg);
+
+    auto* span = pa.alloc_span(config::small_obj_pgs, true);
+    ASSERT_EQ(span, pg->get_data()) << "expected the run's pages back";
+    for (std::size_t i = 0; i < config::small_obj_pgs; ++i)
+        EXPECT_FALSE(pa.pg_active(pg + i)) << "page " << i;
+    pa.free_span(span, config::small_obj_pgs);
+}
+
 TEST(PgAllocatorTest, RelocHdrsOutliveTheirPages) {
     pg_allocator pa;
     auto* pg = pa.alloc_pg(64, config::small_obj_pgs, true);

@@ -81,6 +81,9 @@ namespace gc::detail {
         }
 
         pg_meta* new_pg(size_t obj_sz);
+        // Returns a span that GC doesn't track
+        void* new_stack(size_t bytes);
+        void free_stack(void* base, size_t bytes);
 
         // Thread safe
         void transfer_ownership(pg_meta* first) {

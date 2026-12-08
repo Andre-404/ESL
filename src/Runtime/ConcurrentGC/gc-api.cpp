@@ -38,6 +38,8 @@ namespace gc {
         return GC->add_cleanup(tracked, cleanup, arg, external_bytes);
     }
     bool remove_cleanup(int64_t id) { return GC->remove_cleanup(id); }
+    void* alloc_stack(size_t bytes) { return GC->alloc_stack(bytes); }
+    void free_stack(void* base, size_t bytes) { GC->free_stack(base, bytes); }
 
     managed* detail::alloc(size_t sz, tcb_handle* handle, bool zero) {
         auto res = GC->alloc(sz, t(handle));

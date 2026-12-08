@@ -24,6 +24,22 @@ pg_meta* pg_manager::new_pg(size_t obj_sz) {
     return _allocator.alloc_pg(config::sz_classes[cl], config::small_obj_pgs, true);
 }
 
+void* pg_manager::new_stack(size_t bytes) {
+    auto n = bytes / config::page_sz;
+    assert(n * config::page_sz == bytes && std::has_single_bit(n) && n >= config::commit_granule && n <= 64);
+    auto base = _allocator.alloc_span(n, true);
+    if (base && !os::guard_install(base, config::page_sz)) [[unlikely]] {
+        _allocator.free_span(base, n);
+        return nullptr;
+    }
+    return base;
+}
+
+void pg_manager::free_stack(void* base, size_t bytes) {
+    // TODO: what if removing the guard fails?
+    if (os::guard_remove(base, config::page_sz)) _allocator.free_span(base, bytes / config::page_sz);
+}
+
 static size_t compute_idx(pg_meta* pg, pg_meta* base) {
     auto offset = pg - base;
     return offset * gc::config::page_sz / gc::config::free_batch_sz;
@@ -47,7 +63,6 @@ void pg_manager::free_pgs() {
     while (wl) {
         auto pg = wl;
         wl = wl->next();
-        pg->set_active(false);
         auto idx = compute_idx(pg, _allocator.meta_base());
         lo = std::min(lo, idx);
         hi = std::max(hi, idx);

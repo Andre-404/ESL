@@ -33,6 +33,17 @@ namespace gc::detail::os {
         return madvise(addr, bytes, MADV_DONTNEED) == 0;
     }
 
+    // MADV_GUARD_* (Linux 6.13) add no VMAs, mprotect splits the mapping in three
+    bool guard_install(void* addr, std::size_t bytes) {
+        return madvise(addr, bytes, MADV_GUARD_INSTALL) == 0 || mprotect(addr, bytes, PROT_NONE) == 0;
+    }
+
+    // Undoes either: MADV_GUARD_REMOVE fails before 6.13, the mprotect is a no-op after a madvise guard
+    bool guard_remove(void* addr, std::size_t bytes) {
+        madvise(addr, bytes, MADV_GUARD_REMOVE);
+        return mprotect(addr, bytes, PROT_READ | PROT_WRITE) == 0;
+    }
+
     void release(void* p, std::size_t bytes) {
         if (p) munmap(p, bytes);
     }

@@ -156,6 +156,8 @@ namespace gc::detail {
         bool remove_cleanup(int64_t id) { return _cleanups.remove(id); }
 
         managed* alloc(size_t sz, tcb* handle);
+        void* alloc_stack(size_t bytes) { return _pg_manager.new_stack(bytes); }
+        void free_stack(void* base, size_t bytes) { _pg_manager.free_stack(base, bytes); }
 
         void poll(tcb* handle) {
             if (handle->load_state() == thd_state::has_pending) process_pending(handle);

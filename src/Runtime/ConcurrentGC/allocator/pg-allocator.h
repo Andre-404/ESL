@@ -33,7 +33,9 @@ namespace gc::detail {
         size_t in_use_bytes() const { return _spans.in_use() * config::granule_bytes; }
         size_t resident_bytes() const { return _spans.resident() * config::granule_bytes; }
 
-        // An aligned run starts on a multiple of its own length in pages
+        void* alloc_span(size_t num_pgs, bool aligned = false);
+        void free_span(void* start, size_t num_pgs);
+        // A run is a span with an active header
         pg_meta* alloc_pg(size_t block_sz, size_t num_pgs, bool aligned = false);
         void free_pgs(pg_meta* start);
     };

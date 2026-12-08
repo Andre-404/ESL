@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <new>
 #include <vector>
 
@@ -64,6 +66,45 @@ TEST_F(HeapVerifierTest, RunsAreTheActiveHeads) {
     std::ranges::sort(seen);
     std::ranges::sort(want);
     EXPECT_EQ(seen, want) << "a continuation page or a freed run was taken for a run";
+}
+
+// A stack is a span, not a run: it takes a freed run's pages, and neither the conservative lookup nor
+// the verifier's run walk sees it
+TEST_F(HeapVerifierTest, StacksAreNotRuns) {
+    constexpr size_t sz = 64 * 1024;
+    auto gone = pgs.new_pg(sz);
+    { auto b = pgs.start_batch(); b.add(gone); }
+    pgs.free_pgs();
+    auto stack = (uint8_t*)pgs.new_stack(sz);
+    ASSERT_EQ(stack, gone->get_data()) << "expected the freed run's pages";
+    memset(stack + config::page_sz, 0xAB, sz - config::page_sz);
+
+    for (size_t i = 0; i < sz; i += config::page_sz)
+        for (auto p : { stack + i, stack + i + config::page_sz - 1 })
+            EXPECT_EQ(pgs.pg_from_ptr(p), nullptr) << "offset " << p - stack;
+    std::vector<pg_meta*> seen;
+    for (auto r : pgs.runs()) seen.push_back(r);
+    EXPECT_EQ(seen, std::vector<pg_meta*>{ run });
+    EXPECT_EQ(verifier.check(), std::vector<violation>{});
+    heap_verifier { false, pgs }.after_mark();
+    EXPECT_EQ(count_bytes(stack + config::page_sz, sz - config::page_sz, 0xAB), sz - config::page_sz);
+    pgs.free_stack(stack, sz);
+}
+
+// The lowest page faults. Freed, the stack's pages serve a run end to end, the old guard included
+TEST_F(HeapVerifierTest, FreedStackPagesServeARun) {
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    constexpr size_t sz = 64 * 1024;
+    auto stack = (uint8_t*)pgs.new_stack(sz);
+    ASSERT_NE(stack, nullptr);
+    EXPECT_DEATH({ *(volatile uint8_t*)stack = 1; }, "");
+    memset(stack + config::page_sz, 0xAB, sz - config::page_sz);
+    pgs.free_stack(stack, sz);
+
+    auto big = pgs.new_pg(sz);
+    ASSERT_EQ(big->get_data(), stack) << "expected the stack's pages";
+    EXPECT_EXIT({ memset(stack, 0, sz); std::exit(0); }, ::testing::ExitedWithCode(0), "")
+        << "the guard outlived the stack";
 }
 
 TEST_F(HeapVerifierTest, ConsistentHeapHasNoViolations) {

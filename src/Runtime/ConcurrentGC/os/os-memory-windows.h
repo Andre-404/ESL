@@ -42,6 +42,10 @@ namespace gc::detail::os {
         return VirtualFree(addr, bytes, MEM_DECOMMIT) != 0;
     }
 
+    // A decommitted page faults on access. Removing recommits it
+    bool guard_install(void* addr, std::size_t bytes) { return decommit(addr, bytes); }
+    bool guard_remove(void* addr, std::size_t bytes) { return commit(addr, bytes); }
+
     // MEM_RELEASE frees the whole reservation and requires a zero length, so `bytes` goes
     // unused here; it is in the signature for the POSIX side, which needs it.
     void release(void* p, std::size_t bytes) {
