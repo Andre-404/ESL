@@ -16,6 +16,10 @@ namespace gc {
     [[nodiscard]] tcb_handle* create_tcb(void* start_args, size_t arg_cnt);
     // Starts the thread create_tcb registered and returns the start args it was given
     std::span<size_t> init_thd(tcb_handle* handle, void* stack_start);
+    // Executed once at the start of a thread
+    void set_stack(tcb_handle* handle, void* top);
+    // top = coroutine stack start, parent_end = main thread stack end
+    void switch_stack(tcb_handle* handle, void* top, void* parent_end);
     void delete_tcb(tcb_handle* handle);
     // Must be done once at the start of the program from a single thread
     void register_root(size_t* root);

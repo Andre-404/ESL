@@ -114,7 +114,7 @@ namespace gc::detail {
 
         template<typename F>
         void thread_exit(tcb* t, F&& exec) {
-            t->get_mark_info().untrack_stack();
+            t->get_mark_info().set_stack(nullptr);
             leave_running(t, thd_state::dead, exec);
         }
 

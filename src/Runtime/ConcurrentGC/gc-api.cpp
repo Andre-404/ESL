@@ -26,8 +26,12 @@ namespace gc {
         auto tcb = t(handle);
         auto args = GC->thd_prologue(tcb);
         // Only once running: a pause reads the stack of a blocked thread
-        tcb->get_mark_info().track_stack((size_t)stack_start);
+        tcb->get_mark_info().set_stack((size_t*)stack_start);
         return args;
+    }
+    void set_stack(tcb_handle* handle, void* top) { t(handle)->get_mark_info().set_stack((size_t*)top); }
+    void switch_stack(tcb_handle* handle, void* top, void* parent_end) {
+        t(handle)->get_mark_info().switch_stack((size_t*)top, (size_t*)parent_end);
     }
     void delete_tcb(tcb_handle* handle) { GC->delete_tcb(t(handle)); }
     void register_root(size_t* root) { GC->register_root(root); }

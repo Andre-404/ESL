@@ -4,6 +4,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <ucontext.h>
 #include <unordered_set>
 #include <vector>
 #include "../collector.h"
@@ -713,6 +714,8 @@ namespace {
         gc_tuning tuning() const override { return { .initial_heap = kInitialHeap, .min_copy_bytes = 0, .verify_heap = true }; }
 
         static constexpr int kRoots = 768, kHeld = kRoots / 6;
+        // The top of the holder thread's own stack
+        size_t* thread_top = nullptr;
 
         // Three runs of 64 B blocks in roots, a quarter of them live. The held object is left alone mid-run, so its
         // run is the sparsest and every split of the copy into plans takes it, and compacting would move it.
@@ -764,7 +767,8 @@ namespace {
             auto* t = make_tcb();
             auto holder = std::thread { [&, t] {
                 gc->thd_prologue(t);
-                t->get_mark_info().track_stack((size_t)__builtin_frame_address(0));
+                thread_top = (size_t*)__builtin_frame_address(0);
+                t->get_mark_info().set_stack(thread_top);
                 hold(t, roots[kHeld], park);
 
                 EXPECT_EQ((uint8_t*)read_word(roots[kHeld]) + 8, data) << "the held object moved";
@@ -781,6 +785,31 @@ namespace {
             holder.join();
 
             EXPECT_GT(gc->stats().copied_bytes, 0u);
+        }
+
+        // Runs f on a stack from alloc_stack as an executor runs a task, ucontext standing in for the switch
+        // library: each side sets the thread's stacks right after the switch into it
+        void on_coroutine(tcb* t, function_ref<void() const> f) {
+            constexpr size_t sz = 256 << 10;
+            auto* stack = (uint8_t*)gc->alloc_stack(sz);
+            ASSERT_NE(stack, nullptr);
+            struct coroutine { ucontext_t sched, self; tcb* t; size_t* top; function_ref<void() const> f; };
+            static thread_local coroutine* running;
+            coroutine c { .t = t, .top = (size_t*)(stack + sz), .f = f };
+            getcontext(&c.self);
+            c.self.uc_stack = { .ss_sp = stack, .ss_flags = 0, .ss_size = sz };
+            c.self.uc_link = &c.sched;
+            makecontext(&c.self, [] {
+                auto& c = *running;
+                // The scheduler's sp, its registers saved in c.sched on the frames above it
+                auto* sp = (size_t*)c.sched.uc_mcontext.gregs[REG_RSP];
+                c.t->get_mark_info().switch_stack(c.top, sp);
+                c.f();
+            }, 0);
+            running = &c;
+            swapcontext(&c.sched, &c.self);
+            t->get_mark_info().set_stack(thread_top);
+            gc->free_stack(stack, sz);
         }
     };
 }
@@ -879,6 +908,17 @@ TEST_F(CopyingCycleTest, WhatABlockedClosureCapturedIsNotCopied) {
     });
 }
 
+// A coroutine's pause scans the scheduler frames it was entered from too, so the run a pointer there points into
+// stays put
+TEST_F(CopyingCycleTest, WhatTheParentStackPointsIntoIsNotCopied) {
+    expect_held_run_stays([&](tcb* t, size_t& root, auto& park) {
+        // In this frame, not in a register the coroutine's frames would save on its own stack
+        auto* volatile data = (uint8_t*)read_word(root) + 8;
+        on_coroutine(t, [&] { gc->run_blocked(t, [&] { park(); }); });
+        (void)data;
+    });
+}
+
 // f is called as const, so it can't move out of what it captured by value. A lambda without captures
 // still binds, through its conversion to a function pointer, but it has nothing to move
 static_assert(!std::is_constructible_v<function_ref<void() const>, decltype([x = 0]() mutable { ++x; })>);
@@ -905,7 +945,7 @@ TEST_F(CollectorCycleTest, AnObjectHeldOnlyPastItsEndSurvives) {
     auto* t = make_tcb();
     auto holder = std::thread { [&, t] {
         gc->thd_prologue(t);
-        t->get_mark_info().track_stack((size_t)__builtin_frame_address(0));
+        t->get_mark_info().set_stack((size_t*)__builtin_frame_address(0));
         auto* held = end;
         gc->run_blocked(t, [&] {
             (void)held;

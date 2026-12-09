@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <span>
 
 #include "mark-buf.h"
@@ -13,15 +14,26 @@ namespace gc {
             mark_buf* _wbbuf;
             size_t* _stack_start;
             size_t* _stack_end;
+            // Main stack of this thread, used when a thread runs coroutines
+            std::span<size_t> _parent;
         public:
             thd_mark_info() : _wbbuf(nullptr), _stack_start(nullptr), _stack_end(nullptr) {}
 
-            void track_stack(size_t start) { _stack_start = (size_t*)start; }
-            void untrack_stack() { _stack_start = nullptr; }
+            // start == high address
+            void set_stack(size_t* start) { _stack_start = start; _parent = {}; }
             void set_stack_end(size_t* end) { _stack_end = end; }
-            std::span<size_t> get_stack() {
+            // The stack the thread ran on becomes the parent, live from parent_end up to its start
+            void switch_stack(size_t* start, size_t* parent_end) {
+                assert(_stack_start && _parent.empty() && "a coroutine switches only from the thread's own stack");
+                _parent = { parent_end, _stack_start };
+                _stack_start = start;
+            }
+            std::array<std::span<size_t>, 2> get_stacks() {
                 if (!_stack_start) return {};
-                return { _stack_end, (size_t)(_stack_start - _stack_end) };
+                return {
+                    std::span<size_t>{ _stack_end, (size_t)(_stack_start - _stack_end) },
+                    _parent
+                };
             }
 
             void set_wbbuf(mark_buf* wbbuf) { _wbbuf = wbbuf; }

@@ -57,28 +57,44 @@ TEST(PlatformTest, X86WithRegsPushedPutsEveryCalleeSavedRegisterAboveSp) {
 #endif
 
 
-TEST(ThdMarkInfoTest, DefaultGetStackIsEmpty) {
+TEST(ThdMarkInfoTest, DefaultGetStacksIsEmpty) {
     thd_mark_info info;
-    EXPECT_TRUE(info.get_stack().empty());
+    for (auto s : info.get_stacks()) EXPECT_TRUE(s.empty());
 }
 
-TEST(ThdMarkInfoTest, GetStackSpansFromTheEndToTheStart) {
+TEST(ThdMarkInfoTest, GetStacksSpansFromTheEndToTheStartThenTheParent) {
     thd_mark_info info;
-    std::array<size_t, 8> stack {};
-    info.track_stack(reinterpret_cast<size_t>(stack.data() + stack.size()));
+    std::array<size_t, 8> stack {}, parent {};
+    info.set_stack(parent.data() + parent.size());
+    info.switch_stack(stack.data() + stack.size(), parent.data() + 3);
     info.set_stack_end(stack.data() + 2);
-    EXPECT_EQ(info.get_stack().data(), stack.data() + 2);
-    EXPECT_EQ(info.get_stack().size(), 6u);
+    auto [live, from] = info.get_stacks();
+    EXPECT_EQ(live.data(), stack.data() + 2);
+    EXPECT_EQ(live.size(), 6u);
+    EXPECT_EQ(from.data(), parent.data() + 3);
+    EXPECT_EQ(from.size(), 5u);
 }
 
-TEST(ThdMarkInfoTest, UntrackStackRestoresEmptyContext) {
+TEST(ThdMarkInfoTest, NoStacksRestoresEmptyContext) {
     thd_mark_info info;
-    std::array<size_t, 8> stack {};
-    info.track_stack(reinterpret_cast<size_t>(stack.data() + stack.size()));
+    std::array<size_t, 8> stack {}, parent {};
+    info.set_stack(parent.data() + parent.size());
+    info.switch_stack(stack.data() + stack.size(), parent.data());
     info.set_stack_end(stack.data());
-    info.untrack_stack();
-    EXPECT_TRUE(info.get_stack().empty());
+    info.set_stack(nullptr);
+    for (auto s : info.get_stacks()) EXPECT_TRUE(s.empty());
 }
+
+#ifndef NDEBUG
+// From one coroutine straight to another would leave the thread's own frames unscanned
+TEST(ThdMarkInfoTest, SwitchStackOnlyFromTheThreadsOwnStack) {
+    thd_mark_info info;
+    std::array<size_t, 8> own {}, a {}, b {};
+    info.set_stack(own.data() + own.size());
+    info.switch_stack(a.data() + a.size(), own.data());
+    EXPECT_DEATH(info.switch_stack(b.data() + b.size(), a.data()), "own stack");
+}
+#endif
 
 TEST(ThdMarkInfoTest, WbBufGetSet) {
     thd_mark_info info;

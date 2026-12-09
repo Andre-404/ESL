@@ -73,7 +73,7 @@ namespace gc::detail {
         // Conservative, every word is 8 byte aligned. With pin, an object found here is pinned
         // whether or not it was already marked. Also handles one-past-end pointers
         template<typename F>
-        void scan_words(std::initializer_list<std::span<size_t>> parts, bool pin, F&& get_base) {
+        void scan_words(std::span<const std::span<size_t>> parts, bool pin, F&& get_base) {
             auto buf = _bufs.pop_empty();
             for (auto words : parts)
                 for (auto word : words) {
