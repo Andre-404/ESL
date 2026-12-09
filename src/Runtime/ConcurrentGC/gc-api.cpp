@@ -29,10 +29,10 @@ namespace gc {
         tcb->get_mark_info().set_stack((size_t*)stack_start);
         return args;
     }
-    void set_stack(tcb_handle* handle, void* top) { t(handle)->get_mark_info().set_stack((size_t*)top); }
     void switch_stack(tcb_handle* handle, void* top, void* parent_end) {
         t(handle)->get_mark_info().switch_stack((size_t*)top, (size_t*)parent_end);
     }
+    void switch_stack(tcb_handle* handle) { t(handle)->get_mark_info().switch_stack(); }
     void delete_tcb(tcb_handle* handle) { GC->delete_tcb(t(handle)); }
     void register_root(size_t* root) { GC->register_root(root); }
     void run_blocked(tcb_handle* handle, function_ref<void() const> f) { GC->run_blocked(t(handle), f); }

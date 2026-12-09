@@ -85,12 +85,26 @@ TEST(ThdMarkInfoTest, NoStacksRestoresEmptyContext) {
     for (auto s : info.get_stacks()) EXPECT_TRUE(s.empty());
 }
 
+TEST(ThdMarkInfoTest, SwitchingBackRestoresTheThreadsOwnStack) {
+    thd_mark_info info;
+    std::array<size_t, 8> own {}, coro {};
+    info.set_stack(own.data() + own.size());
+    info.switch_stack(coro.data() + coro.size(), own.data() + 3);
+    info.switch_stack();
+    info.set_stack_end(own.data() + 1);
+    auto [live, parent] = info.get_stacks();
+    EXPECT_EQ(live.data(), own.data() + 1);
+    EXPECT_EQ(live.size(), 7u);
+    EXPECT_TRUE(parent.empty());
+}
+
 #ifndef NDEBUG
 // From one coroutine straight to another would leave the thread's own frames unscanned
-TEST(ThdMarkInfoTest, SwitchStackOnlyFromTheThreadsOwnStack) {
+TEST(ThdMarkInfoTest, SwitchesOnlyBetweenTheThreadsOwnStackAndACoroutine) {
     thd_mark_info info;
     std::array<size_t, 8> own {}, a {}, b {};
     info.set_stack(own.data() + own.size());
+    EXPECT_DEATH(info.switch_stack(), "without a coroutine");
     info.switch_stack(a.data() + a.size(), own.data());
     EXPECT_DEATH(info.switch_stack(b.data() + b.size(), a.data()), "own stack");
 }

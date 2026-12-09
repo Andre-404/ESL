@@ -28,6 +28,12 @@ namespace gc {
                 _parent = { parent_end, _stack_start };
                 _stack_start = start;
             }
+            // Back onto the parent
+            void switch_stack() {
+                assert(!_parent.empty() && "switching back without a coroutine to leave");
+                _stack_start = _parent.data() + _parent.size();
+                _parent = {};
+            }
             std::array<std::span<size_t>, 2> get_stacks() {
                 if (!_stack_start) return {};
                 return {

@@ -15,11 +15,12 @@ namespace gc {
     // start_args is a root until init_thd hands it back
     [[nodiscard]] tcb_handle* create_tcb(void* start_args, size_t arg_cnt);
     // Starts the thread create_tcb registered and returns the start args it was given
+    // Also sets main thread stack start
     std::span<size_t> init_thd(tcb_handle* handle, void* stack_start);
-    // Executed once at the start of a thread
-    void set_stack(tcb_handle* handle, void* top);
-    // top = coroutine stack start, parent_end = main thread stack end
+    // Onto a coroutine: top = coroutine stack start, parent_end = main thread stack end (the switch's fctx)
     void switch_stack(tcb_handle* handle, void* top, void* parent_end);
+    // Back onto the main thread stack
+    void switch_stack(tcb_handle* handle);
     void delete_tcb(tcb_handle* handle);
     // Must be done once at the start of the program from a single thread
     void register_root(size_t* root);

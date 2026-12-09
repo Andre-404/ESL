@@ -714,8 +714,6 @@ namespace {
         gc_tuning tuning() const override { return { .initial_heap = kInitialHeap, .min_copy_bytes = 0, .verify_heap = true }; }
 
         static constexpr int kRoots = 768, kHeld = kRoots / 6;
-        // The top of the holder thread's own stack
-        size_t* thread_top = nullptr;
 
         // Three runs of 64 B blocks in roots, a quarter of them live. The held object is left alone mid-run, so its
         // run is the sparsest and every split of the copy into plans takes it, and compacting would move it.
@@ -767,8 +765,7 @@ namespace {
             auto* t = make_tcb();
             auto holder = std::thread { [&, t] {
                 gc->thd_prologue(t);
-                thread_top = (size_t*)__builtin_frame_address(0);
-                t->get_mark_info().set_stack(thread_top);
+                t->get_mark_info().set_stack((size_t*)__builtin_frame_address(0));
                 hold(t, roots[kHeld], park);
 
                 EXPECT_EQ((uint8_t*)read_word(roots[kHeld]) + 8, data) << "the held object moved";
@@ -808,7 +805,7 @@ namespace {
             }, 0);
             running = &c;
             swapcontext(&c.sched, &c.self);
-            t->get_mark_info().set_stack(thread_top);
+            t->get_mark_info().switch_stack();
             gc->free_stack(stack, sz);
         }
     };
