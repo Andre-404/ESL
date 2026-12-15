@@ -83,4 +83,5 @@ fabric.properties
 
 
 .vscode/
+.zed/
 .clangd

@@ -126,3 +126,18 @@ if(ESL_BUILD_TESTS)
     #   cmake --build <dir> --target run_tests
     add_subdirectory(src/Runtime/ConcurrentGC/tests EXCLUDE_FROM_ALL)
 endif()
+
+set(ESL_COMPILE_COMMANDS_COPY "${CMAKE_CURRENT_SOURCE_DIR}/build/compile_commands.json")
+if(CMAKE_EXPORT_COMPILE_COMMANDS AND NOT CMAKE_BINARY_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/build")
+    add_custom_target(esl_copy_compile_commands ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_SOURCE_DIR}/build"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "${ESL_COMPILE_COMMANDS_COPY}"
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_BINARY_DIR}/compile_commands.json" "${ESL_COMPILE_COMMANDS_COPY}"
+        COMMENT "Copying compile_commands.json from ${CMAKE_BINARY_DIR} to build/"
+        VERBATIM)
+    # The test suite is EXCLUDE_FROM_ALL, so test-only builds need the copy too.
+    if(TARGET run_tests)
+        add_dependencies(run_tests esl_copy_compile_commands)
+    endif()
+endif()
