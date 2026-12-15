@@ -39,7 +39,7 @@ constexpr size_t markbuf_data_off = markbuf_cnt_off + sizeof(size_t);
 constexpr size_t markbuf_capacity = (sizeof(gc::detail::mark_buf) - markbuf_data_off) / sizeof(gc::managed*);
 
 static_assert(
-    tcb_state_off == 0 && tcb_wbbuf_off == 8,
+    tcb_state_off == 0 && tcb_wbbuf_off == 16,
     "TCB layout moved; the IR emitted by safepoint_poll/gc_write_barrier follows automatically, "
     "but check that nothing else assumed the old offsets"
 );

@@ -467,6 +467,22 @@ TEST_F(CollectorTest, EachCollectRunsACycleOfItsOwn) {
     thd.join();
 }
 
+// A finished coroutine's stack stays parked until it is freed
+TEST_F(CollectorTest, FreeingAStackStopsItsScan) {
+    constexpr size_t sz = 64 << 10;
+    tcb t;
+    auto& info = t.get_mark_info();
+    std::array<size_t, 8> own {};
+    info.set_stack(own.data() + own.size());
+    auto* top = (size_t*)gc->alloc_stack(sz);
+    ASSERT_NE(top, nullptr);
+    info.switch_stack(top, own.data());
+    info.switch_stack(top - 4);
+    ASSERT_EQ(std::ranges::distance(info.dirty_parked()), 1);
+    gc->free_stack(&t, top, sz);
+    EXPECT_EQ(std::ranges::distance(info.all_parked()), 0) << "a freed stack is still scanned";
+}
+
 // ---------------------------------------------------------------------------------------
 // Whole-cycle tests.
 //
@@ -747,21 +763,23 @@ namespace {
             } }.join();
         }
 
-        // hold(t, root, park) runs on the only thread whose stack is scanned, and must call park from inside
-        // gc->run_blocked(t, ...) while it holds root's object. The run must stay put, payload included, while
-        // the list's other runs are copied
+        // Blocking holder: park() waits for the copy
+        // Polling holder: start(), then poll until done()
+        struct parker {
+            std::atomic<bool> parked { false }, copied { false };
+            void start() { parked = true; parked.notify_one(); }
+            void operator()() { start(); copied.wait(false); }
+            bool done() const { return copied; }
+        };
+        // hold(t, root, park) runs on the only scanned thread and holds root's object until park is done
+        // Checks its run stays put, payload included, while other runs are copied
         template<typename F> void expect_held_run_stays(F hold) {
             std::vector<size_t> roots(kRoots, 0);
             // data lives on this thread, which no pause scans
             auto* data = seed_held(roots);
             auto orig = roots;
 
-            std::atomic<bool> parked { false }, copied { false };
-            auto park = [&] {
-                parked = true;
-                parked.notify_one();
-                copied.wait(false);
-            };
+            parker park;
             auto* t = make_tcb();
             auto holder = std::thread { [&, t] {
                 gc->thd_prologue(t);
@@ -775,39 +793,51 @@ namespace {
                 EXPECT_GT(moved, 0) << "nothing moved, so nothing shows the pin is what kept the held object";
                 gc->delete_tcb(t);
             } };
-            parked.wait(false);
+            park.parked.wait(false);
             churn_until_copied();
-            copied = true;
-            copied.notify_one();
+            park.copied = true;
+            park.copied.notify_one();
             holder.join();
 
             EXPECT_GT(gc->stats().copied_bytes, 0u);
         }
 
-        // Runs f on a stack from alloc_stack as an executor runs a task, ucontext standing in for the switch
-        // library: each side sets the thread's stacks right after the switch into it
-        void on_coroutine(tcb* t, function_ref<void() const> f) {
-            constexpr size_t sz = 256 << 10;
-            auto* stack = (uint8_t*)gc->alloc_stack(sz);
-            ASSERT_NE(stack, nullptr);
-            struct coroutine { ucontext_t sched, self; tcb* t; size_t* top; function_ref<void() const> f; };
-            static thread_local coroutine* running;
-            coroutine c { .t = t, .top = (size_t*)(stack + sz), .f = f };
-            getcontext(&c.self);
-            c.self.uc_stack = { .ss_sp = stack, .ss_flags = 0, .ss_size = sz };
-            c.self.uc_link = &c.sched;
-            makecontext(&c.self, [] {
-                auto& c = *running;
-                // The scheduler's sp, its registers saved in c.sched on the frames above it
-                auto* sp = (size_t*)c.sched.uc_mcontext.gregs[REG_RSP];
-                c.t->get_mark_info().switch_stack(c.top, sp);
-                c.f();
-            }, 0);
-            running = &c;
-            swapcontext(&c.sched, &c.self);
-            t->get_mark_info().switch_stack();
-            gc->free_stack(stack, sz);
-        }
+        // Coroutine on an alloc_stack stack, switched with ucontext instead of fcontext
+        // Each side calls switch_stack right after a switch
+        struct test_coroutine {
+            static constexpr size_t sz = 256 << 10;
+            collector* gc;
+            tcb* t;
+            std::function<void(test_coroutine&)> f;
+            size_t* top = (size_t*)gc->alloc_stack(sz);
+            // On the coroutine stack, where fcontext saves registers, so its scan sees them
+            ucontext_t& self = *new ((uint8_t*)top - ((sizeof(ucontext_t) + 15) & ~15)) ucontext_t {};
+            ucontext_t sched;
+            bool done = false;
+
+            test_coroutine(collector* gc, tcb* t, std::function<void(test_coroutine&)> f) : gc(gc), t(t), f(std::move(f)) {
+                getcontext(&self);
+                auto* base = (uint8_t*)top + sizeof(stack_meta) - sz;
+                self.uc_stack = { .ss_sp = base, .ss_flags = 0, .ss_size = size_t((uint8_t*)&self - base) };
+                self.uc_link = &sched;
+                makecontext(&self, entry, 0);
+            }
+            ~test_coroutine() { gc->free_stack(t, top, sz); }
+            // Runs it until it parks or ends
+            void resume() {
+                running = this;
+                swapcontext(&sched, &self);
+                t->get_mark_info().switch_stack(sp_of(self));
+            }
+            // Switch back to the scheduler
+            void park() { swapcontext(&self, &sched); entered(); }
+        private:
+            static inline thread_local test_coroutine* running;
+            static size_t* sp_of(ucontext_t& c) { return (size_t*)c.uc_mcontext.gregs[REG_RSP]; }
+            // sched holds the scheduler's registers and is above its sp
+            void entered() { t->get_mark_info().switch_stack(top, sp_of(sched)); }
+            static void entry() { auto& c = *running; c.entered(); c.f(c); c.done = true; }
+        };
     };
 }
 
@@ -907,12 +937,48 @@ TEST_F(CopyingCycleTest, WhatABlockedClosureCapturedIsNotCopied) {
 
 // A coroutine's pause scans the scheduler frames it was entered from too, so the run a pointer there points into
 // stays put
-TEST_F(CopyingCycleTest, WhatTheParentStackPointsIntoIsNotCopied) {
+TEST_F(CopyingCycleTest, WhatTheMainThreadStackPointsIntoIsNotCopied) {
     expect_held_run_stays([&](tcb* t, size_t& root, auto& park) {
         // In this frame, not in a register the coroutine's frames would save on its own stack
         auto* volatile data = (uint8_t*)read_word(root) + 8;
-        on_coroutine(t, [&] { gc->run_blocked(t, [&] { park(); }); });
+        test_coroutine { gc, t, [&](auto&) { gc->run_blocked(t, [&] { park(); }); } }.resume();
         (void)data;
+    });
+}
+
+// The thread is blocked, so the collector scans its parked stack
+TEST_F(CopyingCycleTest, WhatAParkedStackPointsIntoIsNotCopied) {
+    expect_held_run_stays([&](tcb* t, size_t& root, auto& park) {
+        test_coroutine c { gc, t, [&](test_coroutine& c) {
+            auto* volatile data = (uint8_t*)read_word(root) + 8;
+            c.park();
+            (void)data;
+        } };
+        c.resume();
+        gc->run_blocked(t, [&] { park(); });
+        c.resume();
+    });
+}
+
+// The coroutine runs during each handshake and parks after tracing starts, so only STW sees it parked
+// The thread polls, so it scans its own stacks
+TEST_F(CopyingCycleTest, WhatAStackParkedSinceTheHandshakePointsIntoIsNotCopied) {
+    // Tracing starts once every thread has acked its handshake
+    static std::atomic<bool> traced { false };
+    test_custom::hooks.obj_trace = [](managed*, auto&) { traced = true; };
+    expect_held_run_stays([&](tcb* t, size_t& root, auto& park) {
+        test_coroutine c { gc, t, [&](test_coroutine& c) {
+            auto* volatile data = (uint8_t*)read_word(root) + 8;
+            while (!park.done())
+                if (traced) c.park(); else poll(t);
+            (void)data;
+        } };
+        park.start();
+        // Resume right after a cycle ends, so the next handshake finds the coroutine running
+        for (c.resume(); !c.done; c.resume()) {
+            for (auto n = gc->stats().cycles; gc->stats().cycles == n && !park.done();) poll(t);
+            traced = false;
+        }
     });
 }
 

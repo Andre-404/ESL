@@ -17,10 +17,10 @@ namespace gc {
     // Starts the thread create_tcb registered and returns the start args it was given
     // Also sets main thread stack start
     std::span<size_t> init_thd(tcb_handle* handle, void* stack_start);
-    // Onto a coroutine: top = coroutine stack start, parent_end = main thread stack end (the switch's fctx)
-    void switch_stack(tcb_handle* handle, void* top, void* parent_end);
-    // Back onto the main thread stack
-    void switch_stack(tcb_handle* handle);
+    // switches to the coroutine stack at top and parks the working stack from sp (the switch's fctx)
+    void switch_stack(tcb_handle* handle, void* top, void* sp);
+    // switches to main thread stack and parks the coroutine from sp to its top
+    void switch_stack(tcb_handle* handle, void* sp);
     void delete_tcb(tcb_handle* handle);
     // Must be done once at the start of the program from a single thread
     void register_root(size_t* root);
@@ -39,9 +39,11 @@ namespace gc {
     int64_t add_cleanup(managed* tracked, size_t cleanup, size_t arg, size_t external_bytes = 0);
     // True if the cleanup was registered and now never runs. Finds only cleanups whose object is alive
     bool remove_cleanup(int64_t id);
-    // Stack that can be used for coroutines, never moved, and scanned conservativly
+    // Stack that can be used for coroutines, never moved, scanned conservativly
+    // Pointer returned is the top of the stack (high addr)
     void* alloc_stack(size_t bytes);
-    void free_stack(void* base, size_t bytes);
+    // Free it on the thread that ran its coroutine
+    void free_stack(tcb_handle* handle, void* top, size_t bytes);
     namespace detail {
         [[nodiscard]] managed* alloc(size_t sz, tcb_handle* handle, bool zero);
     }

@@ -1,5 +1,7 @@
 #pragma once
+#include <concepts>
 #include <ranges>
+#include <span>
 
 #include "mark-buf.h"
 #include "customization.h"
@@ -7,6 +9,9 @@
 #include "ref-slot.h"
 
 namespace gc::detail {
+    template<typename R>
+    concept word_spans = std::ranges::input_range<R> && std::same_as<std::ranges::range_value_t<R>, std::span<size_t>>;
+
     // Mutators may be storing to root and the marker reads the object behind it, hence acquire
     // Heals a bad color, returns the object or null
     inline managed* read_root(size_t& root) {
@@ -73,7 +78,7 @@ namespace gc::detail {
         // Conservative, every word is 8 byte aligned. With pin, an object found here is pinned
         // whether or not it was already marked. Also handles one-past-end pointers
         template<typename F>
-        void scan_words(std::span<const std::span<size_t>> parts, bool pin, F&& get_base) {
+        void scan_words(word_spans auto&& parts, bool pin, F&& get_base) {
             auto buf = _bufs.pop_empty();
             for (auto words : parts)
                 for (auto word : words) {

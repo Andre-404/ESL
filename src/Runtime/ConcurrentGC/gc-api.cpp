@@ -29,10 +29,10 @@ namespace gc {
         tcb->get_mark_info().set_stack((size_t*)stack_start);
         return args;
     }
-    void switch_stack(tcb_handle* handle, void* top, void* parent_end) {
-        t(handle)->get_mark_info().switch_stack((size_t*)top, (size_t*)parent_end);
+    void switch_stack(tcb_handle* handle, void* top, void* sp) {
+        t(handle)->get_mark_info().switch_stack((size_t*)top, (size_t*)sp);
     }
-    void switch_stack(tcb_handle* handle) { t(handle)->get_mark_info().switch_stack(); }
+    void switch_stack(tcb_handle* handle, void* sp) { t(handle)->get_mark_info().switch_stack((size_t*)sp); }
     void delete_tcb(tcb_handle* handle) { GC->delete_tcb(t(handle)); }
     void register_root(size_t* root) { GC->register_root(root); }
     void run_blocked(tcb_handle* handle, function_ref<void() const> f) { GC->run_blocked(t(handle), f); }
@@ -43,7 +43,7 @@ namespace gc {
     }
     bool remove_cleanup(int64_t id) { return GC->remove_cleanup(id); }
     void* alloc_stack(size_t bytes) { return GC->alloc_stack(bytes); }
-    void free_stack(void* base, size_t bytes) { GC->free_stack(base, bytes); }
+    void free_stack(tcb_handle* handle, void* top, size_t bytes) { GC->free_stack(t(handle), top, bytes); }
 
     managed* detail::alloc(size_t sz, tcb_handle* handle, bool zero) {
         auto res = GC->alloc(sz, t(handle));

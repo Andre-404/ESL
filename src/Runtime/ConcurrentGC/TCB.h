@@ -1,9 +1,9 @@
 #pragma once
 
-#include <array>
 #include <span>
 
 #include "mark-buf.h"
+#include "parked-stacks.h"
 #include "arena.h"
 
 namespace gc {
@@ -12,35 +12,38 @@ namespace gc {
     namespace detail {
         class thd_mark_info {
             mark_buf* _wbbuf;
-            size_t* _stack_start;
-            size_t* _stack_end;
-            // Main stack of this thread, used when a thread runs coroutines
-            std::span<size_t> _parent;
+            // Currently executing stack
+            stack_meta* _running;
+            // Main thread stack, parked while a coroutine runs
+            stack_meta _main;
+            // Stacks parked on this thread
+            parked_list _parked;
+
+            void switch_to(stack_meta* to, size_t* sp) {
+                assert(to != _running && "switching to the running stack");
+                _running->sp = sp;
+                _parked.push(_running);
+                _parked.remove(to);
+                _running = to;
+            }
         public:
-            thd_mark_info() : _wbbuf(nullptr), _stack_start(nullptr), _stack_end(nullptr) {}
+            thd_mark_info() : _wbbuf(nullptr), _running(&_main) {}
+            thd_mark_info(const thd_mark_info&) = delete;
+            thd_mark_info(thd_mark_info&&) = delete;
 
             // start == high address
-            void set_stack(size_t* start) { _stack_start = start; _parent = {}; }
-            void set_stack_end(size_t* end) { _stack_end = end; }
-            // The stack the thread ran on becomes the parent, live from parent_end up to its start
-            void switch_stack(size_t* start, size_t* parent_end) {
-                assert(_stack_start && _parent.empty() && "a coroutine switches only from the thread's own stack");
-                _parent = { parent_end, _stack_start };
-                _stack_start = start;
-            }
-            // Back onto the parent
-            void switch_stack() {
-                assert(!_parent.empty() && "switching back without a coroutine to leave");
-                _stack_start = _parent.data() + _parent.size();
-                _parent = {};
-            }
-            std::array<std::span<size_t>, 2> get_stacks() {
-                if (!_stack_start) return {};
-                return {
-                    std::span<size_t>{ _stack_end, (size_t)(_stack_start - _stack_end) },
-                    _parent
-                };
-            }
+            void set_stack(size_t* start) { _parked.remove(&_main); _main.top = start; _running = &_main; }
+            void set_stack_end(size_t* end) { _running->sp = end; }
+            // Switch to a coroutine stack and park the running stack at sp
+            void switch_stack(size_t* top, size_t* sp) { switch_to((stack_meta*)top, sp); }
+            // Switch back to main thread stack and park the coroutine
+            void switch_stack(size_t* sp) { switch_to(&_main, sp); }
+            auto all_parked() { return _parked.all(); }
+            auto dirty_parked() { return _parked.dirty(); }
+            // Called after a scan
+            void mark_parked_clean() { _parked.mark_clean(); }
+            void remove_parked(size_t* top) { _parked.remove((stack_meta*)top); }
+            std::span<size_t> get_stack() { return _running->top ? _running->words() : std::span<size_t> {}; }
 
             void set_wbbuf(mark_buf* wbbuf) { _wbbuf = wbbuf; }
             mark_buf* get_wbbuf() const { return _wbbuf; }

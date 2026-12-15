@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -156,13 +157,16 @@ TEST_F(MarkerTest, ScanGlobalsAcrossManyBuffersStillMarksAll) {
     EXPECT_EQ(rp.pg()->compute_live(), N);
 }
 
+static_assert(word_spans<decltype(parked_list {}.all())> && word_spans<decltype(std::views::single(std::span<size_t> {}))>);
+static_assert(!word_spans<std::vector<size_t>> && !word_spans<std::span<size_t>>, "words, not spans of them");
+
 TEST_F(MarkerTest, ScanStackOnUntrackedThreadDoesNothing) {
     test_page rp{64};
     rp.construct(0, 1);
 
-    thd_mark_info info;   // no set_stack -> get_stacks is empty
+    thd_mark_info info;   // no set_stack -> get_stack is empty
     marker m;
-    m.scan_words(info.get_stacks(), false, [](uint8_t* p) {
+    m.scan_words(std::views::single(info.get_stack()), false, [](uint8_t* p) {
         return reinterpret_cast<managed*>(p);
     });
     EXPECT_EQ(rp.pg()->compute_live(), 0u);
@@ -178,7 +182,7 @@ TEST_F(MarkerTest, ScanStackWithPinSetsPagePinned) {
     fake_stack fs(info, stack_words);
 
     marker m;
-    m.scan_words(info.get_stacks(), true, [&](uint8_t* p) -> managed* {
+    m.scan_words(std::views::single(info.get_stack()), true, [&](uint8_t* p) -> managed* {
         return reinterpret_cast<managed*>(p) == obj ? obj : nullptr;
     });
 
@@ -195,7 +199,7 @@ TEST_F(MarkerTest, ScanStackWithoutPinLeavesPageUnpinned) {
     fake_stack fs(info, stack_words);
 
     marker m;
-    m.scan_words(info.get_stacks(), false, [&](uint8_t* p) -> managed* {
+    m.scan_words(std::views::single(info.get_stack()), false, [&](uint8_t* p) -> managed* {
         return reinterpret_cast<managed*>(p) == obj ? obj : nullptr;
     });
 
@@ -211,14 +215,14 @@ TEST_F(MarkerTest, ScanStackPinsEvenForAlreadyMarkedObject) {
     thd_mark_info info;
     fake_stack fs(info, stack_words);
     marker m;
-    m.scan_words(info.get_stacks(), false, [&](uint8_t* p) -> managed* {
+    m.scan_words(std::views::single(info.get_stack()), false, [&](uint8_t* p) -> managed* {
         return reinterpret_cast<managed*>(p) == obj ? obj : nullptr;
     });
 
     ASSERT_EQ(rp.pg()->compute_live(), 1u);
     ASSERT_FALSE(rp.pg()->has_pinned());
 
-    m.scan_words(info.get_stacks(), true, [&](uint8_t* p) -> managed* {
+    m.scan_words(std::views::single(info.get_stack()), true, [&](uint8_t* p) -> managed* {
         return reinterpret_cast<managed*>(p) == obj ? obj : nullptr;
     });
 
@@ -235,7 +239,7 @@ TEST_F(MarkerTest, ScanStackIgnoresWordsGetBaseRejects) {
     fake_stack fs(info, stack_words);
 
     marker m;
-    m.scan_words(info.get_stacks(), false, [&](uint8_t* p) -> managed* {
+    m.scan_words(std::views::single(info.get_stack()), false, [&](uint8_t* p) -> managed* {
         return reinterpret_cast<managed*>(p) == obj ? obj : nullptr;
     });
     EXPECT_EQ(rp.pg()->compute_live(), 1u);
@@ -255,7 +259,7 @@ TEST_F(MarkerTest, ScanStackTakesTheObjectThatEndsAtAWord) {
 
     auto* data = rp->get_data();
     marker m;
-    m.scan_words(info.get_stacks(), true, [&](uint8_t* p) -> managed* {
+    m.scan_words(std::views::single(info.get_stack()), true, [&](uint8_t* p) -> managed* {
         return p >= data && p < data + rp->block_cnt() * rp.block_sz() ? rp->from_interior(p) : nullptr;
     });
     EXPECT_TRUE(rp->is_marked(fills));
@@ -433,7 +437,7 @@ TEST_F(MarkerTest, AnUnbuiltCellIsMarkedButNeverAskedAbout) {
     thd_mark_info info;
     fake_stack fs(info, stack_words);
     marker m;
-    m.scan_words(info.get_stacks(), false, [&](uint8_t* p) -> managed* {
+    m.scan_words(std::views::single(info.get_stack()), false, [&](uint8_t* p) -> managed* {
         return p >= base && p < base + 64 ? obj : nullptr;
     });
 

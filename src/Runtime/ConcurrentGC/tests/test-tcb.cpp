@@ -56,57 +56,115 @@ TEST(PlatformTest, X86WithRegsPushedPutsEveryCalleeSavedRegisterAboveSp) {
 }
 #endif
 
+namespace {
+    // Same layout as alloc_stack: words, then the parked_stack at the top
+    struct fake_coroutine {
+        std::array<size_t, 8> words {};
+        stack_meta record { .top = (size_t*)&record };
+        size_t* top() { return (size_t*)&record; }
+    };
+    static_assert(sizeof(fake_coroutine::words) % alignof(stack_meta) == 0, "no padding below the record");
 
-TEST(ThdMarkInfoTest, DefaultGetStacksIsEmpty) {
-    thd_mark_info info;
-    for (auto s : info.get_stacks()) EXPECT_TRUE(s.empty());
+    using spans = std::vector<std::pair<size_t*, size_t>>;
+    spans in(auto parked) { spans v; for (auto s : parked) v.emplace_back(s.data(), s.size()); return v; }
 }
 
-TEST(ThdMarkInfoTest, GetStacksSpansFromTheEndToTheStartThenTheParent) {
+TEST(ThdMarkInfoTest, DefaultGetStackIsEmpty) {
     thd_mark_info info;
-    std::array<size_t, 8> stack {}, parent {};
-    info.set_stack(parent.data() + parent.size());
-    info.switch_stack(stack.data() + stack.size(), parent.data() + 3);
-    info.set_stack_end(stack.data() + 2);
-    auto [live, from] = info.get_stacks();
-    EXPECT_EQ(live.data(), stack.data() + 2);
+    EXPECT_TRUE(info.get_stack().empty());
+}
+
+TEST(ThdMarkInfoTest, GetStackSpansFromTheEndToTheStartAndTheMainThreadStackIsParked) {
+    thd_mark_info info;
+    std::array<size_t, 8> own {};
+    fake_coroutine coro;
+    info.set_stack(own.data() + own.size());
+    info.switch_stack(coro.top(), own.data() + 3);
+    info.set_stack_end(coro.words.data() + 2);
+    auto live = info.get_stack();
+    EXPECT_EQ(live.data(), coro.words.data() + 2);
     EXPECT_EQ(live.size(), 6u);
-    EXPECT_EQ(from.data(), parent.data() + 3);
-    EXPECT_EQ(from.size(), 5u);
+    EXPECT_EQ(in(info.all_parked()), (spans { { own.data() + 3, 5 } }));
 }
 
 TEST(ThdMarkInfoTest, NoStacksRestoresEmptyContext) {
     thd_mark_info info;
-    std::array<size_t, 8> stack {}, parent {};
-    info.set_stack(parent.data() + parent.size());
-    info.switch_stack(stack.data() + stack.size(), parent.data());
-    info.set_stack_end(stack.data());
+    std::array<size_t, 8> own {};
+    fake_coroutine coro;
+    info.set_stack(own.data() + own.size());
+    info.switch_stack(coro.top(), own.data());
+    info.set_stack_end(coro.words.data());
     info.set_stack(nullptr);
-    for (auto s : info.get_stacks()) EXPECT_TRUE(s.empty());
+    EXPECT_TRUE(info.get_stack().empty());
+    EXPECT_EQ(in(info.all_parked()), spans {}) << "the main thread stack is still parked";
 }
 
 TEST(ThdMarkInfoTest, SwitchingBackRestoresTheThreadsOwnStack) {
     thd_mark_info info;
-    std::array<size_t, 8> own {}, coro {};
+    std::array<size_t, 8> own {};
+    fake_coroutine coro;
     info.set_stack(own.data() + own.size());
-    info.switch_stack(coro.data() + coro.size(), own.data() + 3);
-    info.switch_stack();
+    info.switch_stack(coro.top(), own.data() + 3);
+    info.switch_stack(coro.words.data());
     info.set_stack_end(own.data() + 1);
-    auto [live, parent] = info.get_stacks();
+    auto live = info.get_stack();
     EXPECT_EQ(live.data(), own.data() + 1);
     EXPECT_EQ(live.size(), 7u);
-    EXPECT_TRUE(parent.empty());
+    EXPECT_EQ(in(info.all_parked()), (spans { { coro.words.data(), 8 } }));
+}
+
+TEST(ThdMarkInfoTest, CoroutinesSwitchToEachOther) {
+    thd_mark_info info;
+    std::array<size_t, 8> own {};
+    fake_coroutine a, b;
+    info.set_stack(own.data() + own.size());
+    info.switch_stack(a.top(), own.data() + 3);
+    info.switch_stack(b.top(), a.words.data() + 2);
+    info.set_stack_end(b.words.data() + 4);
+    EXPECT_EQ(info.get_stack().data(), b.words.data() + 4);
+    EXPECT_EQ(in(info.all_parked()), (spans { { a.words.data() + 2, 6 }, { own.data() + 3, 5 } }));
+    info.switch_stack(b.words.data() + 1);
+    EXPECT_EQ(in(info.all_parked()), (spans { { b.words.data() + 1, 7 }, { a.words.data() + 2, 6 } }));
+}
+
+// Parking makes a stack dirty, a scan makes it clean, resuming removes it
+TEST(ThdMarkInfoTest, ParkedStacksStayUntilTheirCoroutineResumes) {
+    thd_mark_info info;
+    std::array<size_t, 8> own {};
+    fake_coroutine a, b;
+    info.set_stack(own.data() + own.size());
+    info.switch_stack(a.top(), own.data());
+    info.switch_stack(a.words.data() + 2);
+    info.switch_stack(b.top(), own.data());
+    info.switch_stack(b.words.data() + 5);
+    spans both { { b.words.data() + 5, 3 }, { a.words.data() + 2, 6 } };
+    EXPECT_EQ(in(info.dirty_parked()), both);
+    EXPECT_EQ(in(info.all_parked()), both);
+
+    info.mark_parked_clean();
+    EXPECT_EQ(in(info.dirty_parked()), spans {});
+    EXPECT_EQ(in(info.all_parked()), both);
+
+    // b is the first clean stack
+    info.switch_stack(b.top(), own.data());
+    EXPECT_EQ(in(info.all_parked()), (spans { { own.data(), 8 }, { a.words.data() + 2, 6 } })) << "a resumed stack is still parked";
+    info.switch_stack(b.words.data() + 1);
+    EXPECT_EQ(in(info.dirty_parked()), (spans { { b.words.data() + 1, 7 } }));
+    EXPECT_EQ(in(info.all_parked()), (spans { { b.words.data() + 1, 7 }, { a.words.data() + 2, 6 } }));
+
+    info.switch_stack(a.top(), own.data());
+    EXPECT_EQ(in(info.all_parked()), (spans { { own.data(), 8 }, { b.words.data() + 1, 7 } }));
 }
 
 #ifndef NDEBUG
-// From one coroutine straight to another would leave the thread's own frames unscanned
-TEST(ThdMarkInfoTest, SwitchesOnlyBetweenTheThreadsOwnStackAndACoroutine) {
+TEST(ThdMarkInfoTest, SwitchingToTheRunningStackDies) {
     thd_mark_info info;
-    std::array<size_t, 8> own {}, a {}, b {};
+    std::array<size_t, 8> own {};
+    fake_coroutine a;
     info.set_stack(own.data() + own.size());
-    EXPECT_DEATH(info.switch_stack(), "without a coroutine");
-    info.switch_stack(a.data() + a.size(), own.data());
-    EXPECT_DEATH(info.switch_stack(b.data() + b.size(), a.data()), "own stack");
+    EXPECT_DEATH(info.switch_stack(own.data()), "running stack");
+    info.switch_stack(a.top(), own.data());
+    EXPECT_DEATH(info.switch_stack(a.top(), a.words.data()), "running stack");
 }
 #endif
 

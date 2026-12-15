@@ -58,8 +58,7 @@ void collector::stw_enter(std::span<tcb*> owned, stw_role role) {
 
 size_t collector::stw_mark(std::span<tcb*> owned, stw_role role) {
     auto _ = _metrics.time(gc_metrics::phase::mark);
-    for (auto t : owned)
-        _marker.scan_words(t->get_mark_info().get_stacks(), true, get_obj_base());
+    for (auto t : owned) scan_stacks(t, true);
 
     size_t snapshot = 0;
     if (role == stw_role::collector) {
@@ -130,8 +129,7 @@ void collector::concurrent_mark() {
     auto _ = _metrics.time(gc_metrics::phase::concurrent_mark);
     auto blocked = post_with_state(uint8_t(gc_state::marking), op_mark_stack);
     _mark_alloc_start = _alloc_sz.load(std::memory_order_relaxed);
-    for (auto t : blocked)
-        _marker.scan_words(t->get_mark_info().get_stacks(), false, get_obj_base());
+    for (auto t : blocked) scan_stacks(t, false);
     _thd_state_mngr.complete_handshake(blocked);
     _thd_state_mngr.wait_on_all_ack();
     // Must be under lock because we can be adding global variables dynamically
@@ -145,9 +143,18 @@ void collector::concurrent_mark() {
     while (_marker.trace_n(config::trace_batch) && !_collection_req.is_express()) {}
 }
 
+// Concurrent: scan and pin every word on every coroutine stack
+// STW: only scan and pin the stacks that changed since the concurrent marking ran
+void collector::scan_stacks(tcb* t, bool stw) {
+    auto& info = t->get_mark_info();
+    _marker.scan_words(std::views::single(info.get_stack()), stw, get_obj_base());
+    _marker.scan_words(stw ? info.dirty_parked() : info.all_parked(), true, get_obj_base());
+    info.mark_parked_clean();
+}
+
 void collector::scan_temp_roots(bool pin) {
     _tcb_registry.under_lock([&] {
-        for (auto [t, args] : _temp_roots) _marker.scan_words({ &args, 1 }, pin, get_obj_base());
+        for (auto [t, args] : _temp_roots) _marker.scan_words(std::views::single(args), pin, get_obj_base());
     });
 }
 
@@ -234,7 +241,7 @@ void collector::concurrent_loop() {
 void collector::handle_pending(tcb* t) {
     auto op = t->get_opcode();
     if (op == op_mark_stack) {
-         _marker.scan_words(t->get_mark_info().get_stacks(), false, get_obj_base());
+        scan_stacks(t, false);
         _thd_state_mngr.ack();
     } else if (op == op_stw) {
         _gate.register_waiter();

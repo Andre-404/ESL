@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include "pg-manager.h"
+#include "parked-stacks.h"
 #include "copier.h"
 #include "marker.h"
 #include "pruner.h"
@@ -52,7 +53,7 @@ namespace gc::detail {
         cycle_stats   _cycle;
 
         pruner _pruner;
-        
+
         // Intentionally last because it contains large cache
         pg_manager _pg_manager;
         std::thread _worker;
@@ -100,6 +101,7 @@ namespace gc::detail {
         size_t stw(std::span<tcb*> owned, stw_role role);
 
         void concurrent_mark();
+        void scan_stacks(tcb* t, bool stw);
         void scan_temp_roots(bool pin);
         size_t worker_stw();
         void mutator_stw(tcb* handle);
@@ -119,7 +121,7 @@ namespace gc::detail {
         [[gnu::cold, clang::noinline]] managed* force_collection(size_t sz, tcb* handle);
 
     public:
-        explicit collector(uint8_t& flag, gc_tuning tuning = {}) 
+        explicit collector(uint8_t& flag, gc_tuning tuning = {})
             : _gc_flag(flag), _mark_alloc_start(0),_copier(config::copy_evac_threshold),
             _verifier(tuning.verify_heap, _pg_manager), _heuristic(tuning), _pg_manager(tuning.scavenge)
         {
@@ -156,8 +158,17 @@ namespace gc::detail {
         bool remove_cleanup(int64_t id) { return _cleanups.remove(id); }
 
         managed* alloc(size_t sz, tcb* handle);
-        void* alloc_stack(size_t bytes) { return _pg_manager.new_stack(bytes); }
-        void free_stack(void* base, size_t bytes) { _pg_manager.free_stack(base, bytes); }
+        // GC uses the top 32 bytes of the stack to keep track of it with a linked list structure
+        void* alloc_stack(size_t bytes) {
+            auto* base = (uint8_t*)_pg_manager.new_stack(bytes);
+            if (!base) return nullptr;
+            auto* top = base + bytes - sizeof(stack_meta);
+            return new (top) stack_meta { .top = (size_t*)top };
+        }
+        void free_stack(tcb* t, void* top, size_t bytes) {
+            t->get_mark_info().remove_parked((size_t*)top);
+            _pg_manager.free_stack((uint8_t*)top + sizeof(stack_meta) - bytes, bytes);
+        }
 
         void poll(tcb* handle) {
             if (handle->load_state() == thd_state::has_pending) process_pending(handle);
