@@ -55,7 +55,7 @@ namespace gc::detail {
                     retire(pg);
                     continue;
                 }
-                if (pg->stranded() && live_blks < config::copy_evac_threshold * pg->block_cnt())
+                if (pg->stranded() && !pg->has_pinned() && live_blks < config::copy_evac_threshold * pg->block_cnt())
                     frag += 1.0 - live_blks / (double)pg->block_cnt();
                 ++pgs;
                 live_bytes += live_blks * pg->block_sz();

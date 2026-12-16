@@ -155,6 +155,21 @@ TEST(PrunerTest, HalfFullPagesYieldHalfTheirBytesBack) {
     EXPECT_EQ(p.evac_gain_bytes(), 2 * run_sz);
 }
 
+TEST(PrunerTest, PinnedPagesYieldNothingToReclaim) {
+    constexpr auto run_sz = config::small_obj_pgs * config::page_sz;
+    pruner p;
+    test_page a{64}, b{64}, c{64}, d{64};
+    auto half = a.pg()->block_cnt() / 2;
+    for (auto* tp : { &a, &b, &c, &d }) { tp->next_cycle(); tp->mark_n(half); }
+    a.pg()->pin();
+    b.pg()->pin();
+    a.pg()->link(b.pg()); b.pg()->link(c.pg()); c.pg()->link(d.pg());
+
+    prune(p, a.pg());
+
+    EXPECT_EQ(p.evac_gain_bytes(), run_sz) << "pinned pages counted";
+}
+
 TEST(PrunerTest, FullyMarkedPageYieldsNothingToReclaim) {
     pruner p;
     test_page tp{64};
