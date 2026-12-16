@@ -32,9 +32,11 @@ namespace gc::detail::os {
     bool commit(void* addr, std::size_t bytes);
     bool decommit(void* addr, std::size_t bytes);
 
-    // Makes a subrange fault on any access
-    bool guard_install(void* addr, std::size_t bytes);
-    bool guard_remove(void* addr, std::size_t bytes);
+    // Makes [addr, addr + bytes) a thread stack whose lowest page faults on access
+    // Windows: only the top page is committed, the kernel commits more as the stack grows
+    bool stack_install(void* addr, std::size_t bytes, std::size_t page);
+    // Makes the range plain committed memory again
+    bool stack_remove(void* addr, std::size_t bytes, std::size_t page);
 
     // Gives the address space itself back. `p` must be what reserve or map_rw returned,
     // and `bytes` its full length (ignored on Windows, which tracks the size itself).

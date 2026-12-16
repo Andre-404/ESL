@@ -42,9 +42,18 @@ namespace gc::detail::os {
         return VirtualFree(addr, bytes, MEM_DECOMMIT) != 0;
     }
 
-    // A decommitted page faults on access. Removing recommits it
-    bool guard_install(void* addr, std::size_t bytes) { return decommit(addr, bytes); }
-    bool guard_remove(void* addr, std::size_t bytes) { return commit(addr, bytes); }
+    // Keeps the top page, makes the one below it the guard and decommits the rest
+    // The kernel grows the stack through the guard while the TEB describes the stack
+    // The span's committed bits stay set, stack_remove commits it all again before it is freed
+    bool stack_install(void* addr, std::size_t bytes, std::size_t page) {
+        auto guard = (uint8_t*)addr + bytes - 2 * page;
+        auto old = DWORD {};
+        return VirtualProtect(guard, page, PAGE_READWRITE | PAGE_GUARD, &old) && decommit(addr, bytes - 2 * page);
+    }
+
+    bool stack_remove(void* addr, std::size_t bytes, std::size_t) {
+        return decommit(addr, bytes) && commit(addr, bytes);
+    }
 
     // MEM_RELEASE frees the whole reservation and requires a zero length, so `bytes` goes
     // unused here; it is in the signature for the POSIX side, which needs it.

@@ -8,6 +8,12 @@
 #include "../heap-verifier.h"
 #include "customization-helper.h"
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <tuple>
+#include <windows.h>
+#endif
+
 using namespace gc;
 using namespace gc::detail;
 
@@ -69,7 +75,7 @@ TEST_F(HeapVerifierTest, RunsAreTheActiveHeads) {
 }
 
 // A stack is a span, not a run: it takes a freed run's pages, and neither the conservative lookup nor
-// the verifier's run walk sees it
+// the verifier's run walk sees it. Only the top page is written: on Windows it is the only one committed
 TEST_F(HeapVerifierTest, StacksAreNotRuns) {
     constexpr size_t sz = 64 * 1024;
     auto gone = pgs.new_pg(sz);
@@ -77,7 +83,8 @@ TEST_F(HeapVerifierTest, StacksAreNotRuns) {
     pgs.free_pgs();
     auto stack = (uint8_t*)pgs.new_stack(sz);
     ASSERT_EQ(stack, gone->get_data()) << "expected the freed run's pages";
-    memset(stack + config::page_sz, 0xAB, sz - config::page_sz);
+    auto top_pg = stack + sz - config::page_sz;
+    memset(top_pg, 0xAB, config::page_sz);
 
     for (size_t i = 0; i < sz; i += config::page_sz)
         for (auto p : { stack + i, stack + i + config::page_sz - 1 })
@@ -87,7 +94,7 @@ TEST_F(HeapVerifierTest, StacksAreNotRuns) {
     EXPECT_EQ(seen, std::vector<pg_meta*>{ run });
     EXPECT_EQ(verifier.check(), std::vector<violation>{});
     heap_verifier { false, pgs }.after_mark();
-    EXPECT_EQ(count_bytes(stack + config::page_sz, sz - config::page_sz, 0xAB), sz - config::page_sz);
+    EXPECT_EQ(count_bytes(top_pg, config::page_sz, 0xAB), config::page_sz);
     pgs.free_stack(stack, sz);
 }
 
@@ -98,7 +105,7 @@ TEST_F(HeapVerifierTest, FreedStackPagesServeARun) {
     auto stack = (uint8_t*)pgs.new_stack(sz);
     ASSERT_NE(stack, nullptr);
     EXPECT_DEATH({ *(volatile uint8_t*)stack = 1; }, "");
-    memset(stack + config::page_sz, 0xAB, sz - config::page_sz);
+    memset(stack + sz - config::page_sz, 0xAB, config::page_sz);
     pgs.free_stack(stack, sz);
 
     auto big = pgs.new_pg(sz);
@@ -106,6 +113,61 @@ TEST_F(HeapVerifierTest, FreedStackPagesServeARun) {
     EXPECT_EXIT({ memset(stack, 0, sz); std::exit(0); }, ::testing::ExitedWithCode(0), "")
         << "the guard outlived the stack";
 }
+
+#ifdef _WIN32
+namespace {
+    // Calls fn on the stack [base, base + bytes), with the TEB fields the switch library sets
+    void run_on_stack(uint8_t* base, size_t bytes, void (*fn)()) {
+        auto* tib = (NT_TIB*)NtCurrentTeb();
+        auto& dealloc = *(void**)((uint8_t*)tib + 0x1478); // TEB DeallocationStack
+        auto saved = std::tuple { tib->StackBase, tib->StackLimit, dealloc };
+        tib->StackBase = base + bytes;
+        tib->StackLimit = base + bytes - config::page_sz;
+        dealloc = base;
+        asm volatile(
+            "movq %%rsp, %%rbx\n\t"
+            "leaq -32(%0), %%rsp\n\t"
+            "callq *%1\n\t"
+            "movq %%rbx, %%rsp"
+            :: "r"(base + bytes), "r"(fn)
+            : "rax", "rbx", "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc",
+              "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5");
+        std::tie(tib->StackBase, tib->StackLimit, dealloc) = saved;
+    }
+
+    // The asm keeps the whole array in the frame. Each frame stays live while the next one runs
+    [[gnu::noinline]] size_t recurse(size_t n) {
+        uint8_t frame[512];
+        frame[0] = uint8_t(n);
+        asm volatile("" :: "r"(frame) : "memory");
+        auto below = n ? recurse(n - 1) : 0;
+        return below + frame[0];
+    }
+
+    // Bigger than the top page and the guard together, so __chkstk probes through the guard
+    [[gnu::noinline]] void big_frame() {
+        uint8_t frame[2 * config::page_sz];
+        frame[0] = 1;
+        asm volatile("" :: "r"(frame) : "memory");
+    }
+}
+
+TEST_F(HeapVerifierTest, StackGrowsThroughTheGuard) {
+    constexpr size_t sz = 256 * 1024;
+    auto stack = (uint8_t*)pgs.new_stack(sz);
+    ASSERT_NE(stack, nullptr);
+    EXPECT_EXIT({ run_on_stack(stack, sz, [] { recurse(sz / 1024); }); std::exit(0); }, ::testing::ExitedWithCode(0), "");
+    pgs.free_stack(stack, sz);
+}
+
+TEST_F(HeapVerifierTest, FreshStackRunsAFrameBiggerThanItsCommittedPages) {
+    constexpr size_t sz = 64 * 1024;
+    auto stack = (uint8_t*)pgs.new_stack(sz);
+    ASSERT_NE(stack, nullptr);
+    EXPECT_EXIT({ run_on_stack(stack, sz, big_frame); std::exit(0); }, ::testing::ExitedWithCode(0), "");
+    pgs.free_stack(stack, sz);
+}
+#endif
 
 TEST_F(HeapVerifierTest, ConsistentHeapHasNoViolations) {
     // Out of the heap, like a constant compiled into the program

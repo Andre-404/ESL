@@ -28,7 +28,7 @@ void* pg_manager::new_stack(size_t bytes) {
     auto n = bytes / config::page_sz;
     assert(n * config::page_sz == bytes && std::has_single_bit(n) && n >= config::commit_granule && n <= 64);
     auto base = _allocator.alloc_span(n, true);
-    if (base && !os::guard_install(base, config::page_sz)) [[unlikely]] {
+    if (base && !os::stack_install(base, bytes, config::page_sz)) [[unlikely]] {
         _allocator.free_span(base, n);
         return nullptr;
     }
@@ -37,7 +37,7 @@ void* pg_manager::new_stack(size_t bytes) {
 
 void pg_manager::free_stack(void* base, size_t bytes) {
     // TODO: what if removing the guard fails?
-    if (os::guard_remove(base, config::page_sz)) _allocator.free_span(base, bytes / config::page_sz);
+    if (os::stack_remove(base, bytes, config::page_sz)) _allocator.free_span(base, bytes / config::page_sz);
 }
 
 static size_t compute_idx(pg_meta* pg, pg_meta* base) {
