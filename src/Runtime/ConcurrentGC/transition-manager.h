@@ -50,7 +50,7 @@ namespace gc::detail {
             return vec;
         }
 
-        // Handshaked threads, and those created during stw, return to blocked
+        // Handshaked threads, and those create_tcb started in handshaking, return to blocked
         // [possible transitions]: handshaking -> blocked (safe)
         void finish_stw(auto snapshot) {
             for (tcb* t : snapshot)
@@ -59,14 +59,6 @@ namespace gc::detail {
         }
 
         // These function don't depend on registry lock, functions above do
-        // [possible transitions]: handshaking -> blocked
-        // TCB can't be in handshake if it ack-ed
-        void complete_handshake(std::vector<tcb*>& snapshot) {
-            for (auto t : snapshot) {
-                t->transition(thd_state::blocked);
-                ack();
-            }
-        }
         // Check if we need to run should happen outside
         // [possible transitions]: has_pending -> running(safe)
         template<typename F>
@@ -124,6 +116,8 @@ namespace gc::detail {
             _unack.fetch_sub(1, std::memory_order_acq_rel);
             _unack.notify_all();
         }
+
+        bool all_acked() const { return _unack.load(std::memory_order_acquire) == 0; }
 
         void wait_on_all_ack() const {
             while (true) {

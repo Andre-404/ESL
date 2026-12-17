@@ -838,6 +838,57 @@ namespace {
             void entered() { t->get_mark_info().switch_stack(top, sp_of(sched)); }
             static void entry() { auto& c = *running; c.entered(); c.f(c); c.done = true; }
         };
+
+        // A sender puts a fresh object in a root and polls every 50 ms. A coroutine on the owner takes it out and
+        // parks. A cycle then runs with the owner blocked in collect, or polling while another thread collects.
+        // Returns how many of the object's 56 payload bytes the heap verifier left
+        int handed_over_intact(bool owner_polls) {
+            size_t mailbox = 0;
+            gc->register_root(&mailbox);
+            std::atomic<bool> sent { false }, collected { false };
+            int intact = -1;
+            auto* s = make_tcb();
+            std::thread sender { [&, s] {
+                gc->thd_prologue(s);
+                s->get_mark_info().set_stack((size_t*)__builtin_frame_address(0));
+                // In its own frame, so no word on this stack points to it
+                [&] [[gnu::noinline]] {
+                    auto* obj = (uint8_t*)fresh(64, s);
+                    std::memset(obj + 8, 0xab, 56);
+                    mailbox = ptr_to_word((managed*)obj);
+                }();
+                sent = true;
+                sent.notify_one();
+                while (!collected) { std::this_thread::sleep_for(50ms); poll(s); }
+                gc->delete_tcb(s);
+            } };
+            auto* o = make_tcb();
+            std::thread owner { [&, o] {
+                gc->thd_prologue(o);
+                o->get_mark_info().set_stack((size_t*)__builtin_frame_address(0));
+                sent.wait(false);
+                {
+                    test_coroutine c { gc, o, [&](test_coroutine& c) {
+                        auto* volatile obj = (uint8_t*)read_word(mailbox);
+                        mailbox = 0;
+                        c.park();
+                        intact = std::count(obj + 8, obj + 64, 0xab);
+                    } };
+                    c.resume();
+                    if (!owner_polls) { gc->collect(o); collected = true; }
+                    while (!collected) poll(o);
+                    c.resume();
+                }
+                gc->delete_tcb(o);
+            } };
+            if (owner_polls) {
+                auto* t = make_tcb();
+                std::thread { [&, t] { gc->thd_prologue(t); gc->collect(t); collected = true; gc->delete_tcb(t); } }.join();
+            }
+            owner.join();
+            sender.join();
+            return intact;
+        }
     };
 }
 
@@ -963,7 +1014,7 @@ TEST_F(CopyingCycleTest, WhatAParkedStackPointsIntoIsNotCopied) {
 // The coroutine runs during each handshake and parks after tracing starts, so only STW sees it parked
 // The thread polls, so it scans its own stacks
 TEST_F(CopyingCycleTest, WhatAStackParkedSinceTheHandshakePointsIntoIsNotCopied) {
-    // Tracing starts once every thread has acked its handshake
+    // Tracing starts once every thread has scanned its stacks
     static std::atomic<bool> traced { false };
     test_custom::hooks.obj_trace = [](managed*, auto&) { traced = true; };
     expect_held_run_stays([&](tcb* t, size_t& root, auto& park) {
@@ -980,6 +1031,41 @@ TEST_F(CopyingCycleTest, WhatAStackParkedSinceTheHandshakePointsIntoIsNotCopied)
             traced = false;
         }
     });
+}
+
+// The first block of a fresh run is only in its thread's alloc cache until the handshake flushes it
+// The heap verifier poisons a block the cycle didn't mark
+TEST_F(CopyingCycleTest, AnObjectOnlyAParkedStackHoldsSurvivesACollect) {
+    int intact = -1;
+    auto* t = make_tcb();
+    std::thread { [&] {
+        gc->thd_prologue(t);
+        t->get_mark_info().set_stack((size_t*)__builtin_frame_address(0));
+        {
+            test_coroutine c { gc, t, [&](test_coroutine& c) {
+                auto* volatile obj = (uint8_t*)fresh(64, t);
+                std::memset(obj + 8, 0xab, 56);
+                c.park();
+                intact = std::count(obj + 8, obj + 64, 0xab);
+            } };
+            c.resume();
+            gc->collect(t);
+            c.resume();
+        }
+        gc->delete_tcb(t);
+    } }.join();
+    EXPECT_EQ(intact, 56) << "the object the parked stack held was freed";
+}
+
+// The same for an object another thread allocated, which only that thread can flush
+// The owner is blocked, so the collector scans its stacks
+TEST_F(CopyingCycleTest, AnObjectAnotherThreadSentSurvivesOnABlockedThreadsParkedStack) {
+    EXPECT_EQ(handed_over_intact(false), 56) << "the object the parked stack held was freed";
+}
+
+// The owner polls, so it scans its own stacks
+TEST_F(CopyingCycleTest, AnObjectAnotherThreadSentSurvivesOnARunningThreadsParkedStack) {
+    EXPECT_EQ(handed_over_intact(true), 56) << "the object the parked stack held was freed";
 }
 
 // f is called as const, so it can't move out of what it captured by value. A lambda without captures
@@ -1064,6 +1150,30 @@ TEST_F(CollectorCycleTest, ThreadsThatNeverAllocateStillDriveCycles) {
     }
     for (int i = 0; i < 200 && gc->stats().cycles == 0; ++i) std::this_thread::sleep_for(10ms);
     EXPECT_GT(gc->stats().cycles, 0u);
+}
+
+// A thread made after the mark post doesn't flush with the others, so it waits in handshaking until they all have.
+// The runner doesn't poll until told, so the post waits on its ack
+TEST_F(CollectorCycleTest, AThreadMadeBeforeEveryThreadFlushedForMarkStartsInHandshaking) {
+    std::atomic<bool> go { false }, collected { false };
+    auto* r = make_tcb();
+    std::thread runner { [&, r] {
+        gc->thd_prologue(r);
+        go.wait(false);
+        while (!collected) poll(r);
+        gc->delete_tcb(r);
+    } };
+    auto* c = make_tcb();
+    std::thread collecting { [&, c] { gc->thd_prologue(c); gc->collect(c); collected = true; gc->delete_tcb(c); } };
+    while (r->load_state() != thd_state::has_pending) std::this_thread::yield();
+    auto* n = make_tcb();
+    EXPECT_EQ(n->load_state(), thd_state::handshaking);
+    go = true;
+    go.notify_one();
+    collecting.join();
+    runner.join();
+    EXPECT_EQ(n->load_state(), thd_state::blocked);
+    std::thread { [&, n] { gc->thd_prologue(n); gc->delete_tcb(n); } }.join();
 }
 
 // The pause that finds a block dead fills it, so a dangling read sees the poison rather than a new tenant.

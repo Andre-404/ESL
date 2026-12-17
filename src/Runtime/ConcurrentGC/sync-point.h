@@ -16,6 +16,12 @@ namespace gc::detail {
 
         size_t expected() { std::lock_guard lk(_mtx); return _expected; }
 
+        void as_waiter(auto&& f) {
+            register_waiter();
+            f();
+            deregister_waiter();
+        }
+
         void deregister_waiter() {
             auto lk = std::unique_lock { _mtx };
             if (_waiting == --_expected) {

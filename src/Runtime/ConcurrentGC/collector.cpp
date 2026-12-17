@@ -127,11 +127,20 @@ size_t collector::stw(std::span<tcb*> owned, stw_role role) {
 
 void collector::concurrent_mark() {
     auto _ = _metrics.time(gc_metrics::phase::concurrent_mark);
-    auto blocked = post_with_state(uint8_t(gc_state::marking), op_mark_stack);
-    _mark_alloc_start = _alloc_sz.load(std::memory_order_relaxed);
-    for (auto t : blocked) scan_stacks(t, false);
-    _thd_state_mngr.complete_handshake(blocked);
-    _thd_state_mngr.wait_on_all_ack();
+    _gate.as_waiter([&]() {
+        auto blocked = post_with_state(uint8_t(gc_state::marking), op_mark_stack);
+        _mark_alloc_start = _alloc_sz.load(std::memory_order_relaxed);
+        for (auto t : blocked) {
+            t->get_arena().flush_alloc_caches();
+            _thd_state_mngr.ack();
+        }
+        // Stacks are scanned only once every thread has flushed its alloc caches
+        _thd_state_mngr.wait_on_all_ack();
+        for (auto t : blocked) scan_stacks(t, false);
+        _tcb_registry.with_snapshot([&](auto& thds) { _thd_state_mngr.finish_stw(std::views::all(thds)); });
+        // Every running thread has scanned its stacks
+        _gate.arrive_and_wait();
+    });
     // Must be under lock because we can be adding global variables dynamically
     // (need to fix this honestly and add every global as root on start of program)
     {
@@ -210,11 +219,12 @@ void collector::concurrent_loop() {
         _cycle = {};
         concurrent_mark();
 
-        _gate.register_waiter();
-        auto snapshot = worker_stw();
-        // This makes sure all other threads have left the stw phase
-        _gate.arrive_and_wait();
-        _gate.deregister_waiter();
+        size_t snapshot = 0;
+        _gate.as_waiter([&]() {
+            snapshot = worker_stw();
+            // This makes sure all other threads have left the stw phase
+            _gate.arrive_and_wait();
+        });
 
         collect_metrics();
         _cycle.copied_bytes = _copier.end_copy();
@@ -241,12 +251,16 @@ void collector::concurrent_loop() {
 void collector::handle_pending(tcb* t) {
     auto op = t->get_opcode();
     if (op == op_mark_stack) {
-        scan_stacks(t, false);
-        _thd_state_mngr.ack();
+        _gate.as_waiter([&]() {
+            t->get_arena().flush_alloc_caches();
+            _thd_state_mngr.ack();
+            _thd_state_mngr.wait_on_all_ack();
+            scan_stacks(t, false);
+        });
     } else if (op == op_stw) {
-        _gate.register_waiter();
-        mutator_stw(t);
-        _gate.deregister_waiter();
+        _gate.as_waiter([&]() {
+            mutator_stw(t);
+        });
     }
     else
         assert(false && "Unreachable");
@@ -305,10 +319,10 @@ void collector::with_stack_end(tcb *t, function_ref<void() const> f) {
 tcb *collector::create_tcb(size_t *start_args, size_t args_cnt) {
     auto t = new (rpmalloc(sizeof(tcb))) tcb {};
     _tcb_registry.add(t, [&]() {
-        // If we're in stw state then all the handshake requests have already been sent out
-        // And this thread didn't receive any requests because it was just made
-        // so start it in handshake and wait for stw end
-        t->transition(state_is(gc_state::stw) ? thd_state::handshaking : thd_state::blocked);
+        // Waits in handshaking for finish_stw if made during stw,
+        // or during concurrent mark before every thread has flushed its alloc caches
+        auto held = state_is(gc_state::stw) || !_thd_state_mngr.all_acked();
+        t->transition(held ? thd_state::handshaking : thd_state::blocked);
         _temp_roots.insert_or_assign(t, std::span<size_t>{ start_args, args_cnt });
         t->get_mark_info().set_wbbuf(_marker.get_buf());
     });
@@ -372,7 +386,6 @@ managed *collector::alloc(size_t sz, tcb * t) {
 
 void collector::process_pending(tcb *t) {
     with_stack_end(t, [&] {
-        t->get_arena().flush_alloc_caches();
         flush_wbbuf(t);
         _thd_state_mngr.execute_pending(t, [&](tcb* thd) { handle_pending(thd); });
     });

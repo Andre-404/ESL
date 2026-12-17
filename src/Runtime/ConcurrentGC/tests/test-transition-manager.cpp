@@ -98,25 +98,6 @@ TEST(PostManagerTest, PostMixedStates) {
 }
 
 
-TEST(PostManagerTest, CompleteHandshakeTransitionsAndAcksHandshakedThreads) {
-    auto owners = make_tcbs(3);
-    auto ptrs   = as_ptrs(owners);
-    for (auto* t : ptrs) t->transition(thd_state::blocked);
-
-    post_manager pm;
-    auto handshaked = pm.post(ptrs, 1);
-    ASSERT_EQ(handshaked.size(), 3u);
-
-    pm.complete_handshake(handshaked);
-    for (auto* t : ptrs) EXPECT_EQ(t->load_state(), thd_state::blocked);
-
-    // All three were the only threads in flight - wait_on_all_ack must return.
-    std::atomic<bool> returned{false};
-    std::thread t([&]{ pm.wait_on_all_ack(); returned.store(true); });
-    EXPECT_TRUE(wait_until([&]{ return returned.load(); }));
-    t.join();
-}
-
 TEST(PostManagerTest, ExecutePendingRunsLambdaResetsOpcodeAndStateRunning) {
     auto owners = make_tcbs(1);
     auto* t = owners[0].get();
