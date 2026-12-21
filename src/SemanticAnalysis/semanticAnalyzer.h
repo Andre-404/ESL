@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <span>
 #include "../common.h"
 #include "../AST/ASTDefs.h"
 #include "../Parsing/parser.h"
@@ -186,9 +187,9 @@ namespace SemanticAnalysis {
 
         SemanticAnalyzer();
 
-        string highlight(vector<ESLModule *> &units, ESLModule* unitToHighlight, unordered_map<string, std::unique_ptr<AST::Macro>>& macros);
+        string highlight(vector<AST::ASTModule> &units, AST::ASTModule* unitToHighlight, unordered_map<string, std::unique_ptr<AST::Macro>>& macros);
 
-        string generateDiagnostics(vector<ESLModule *> &units);
+        string generateDiagnostics(vector<AST::ASTModule> &units);
 
         #pragma region Visitor pattern
 
@@ -252,10 +253,10 @@ namespace SemanticAnalysis {
 
         #pragma endregion
     private:
-        ESLModule *curUnit;
+        AST::ASTModule *curUnit;
         int curUnitIndex;
         int curGlobalIndex;
-        vector<ESLModule *> units;
+        std::span<AST::ASTModule> units;
 
         vector<GlobalVar> globals;
         std::shared_ptr<ClassChunkInfo> currentClass;
@@ -320,6 +321,9 @@ namespace SemanticAnalysis {
 
         // Given a token and whether the operation is assigning or reading a variable, determines the correct symbol to use
         int resolveGlobal(Token token, bool canAssign);
+
+        // Index in globals of 'symbol' if the module exports it, -1 if it doesn't
+        int resolveExport(int module, Token symbol);
 
         // Given a token for module alias and a token for variable name, returns correct symbol to use
         uInt resolveModuleVariable(Token moduleAlias, Token variable);

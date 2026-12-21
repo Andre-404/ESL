@@ -1,7 +1,9 @@
 #pragma once
 #include "../AST/ASTProbe.h"
+#include "../Preprocessing/scanner.h"
 #include "macroExpander.h"
 #include <initializer_list>
+#include <filesystem>
 
 namespace errorHandler{
     class ErrorHandler;
@@ -58,10 +60,16 @@ namespace AST {
 	class Parser {
 	public:
 		Parser(errorHandler::ErrorHandler& errorH);
-        vector<ASTModule> parse(vector<ESLModule*>& modules);
+        vector<ASTModule> parse(const string& entryPath);
 	private:
 		ASTProbe probe;
 		MacroExpander* macroExpander;
+
+        std::filesystem::path rootDir;
+        // Modules in the order they finished parsing, a module comes after the modules it imports
+        vector<ASTModule> parsedModules;
+        // Module name to index in parsedModules, -1 while the module is being parsed
+        unordered_map<string, int> moduleIndices;
 
         vector<Token>* currentContainer;
         int currentPtr;
@@ -96,6 +104,10 @@ namespace AST {
         void addPostfix(const TokenType type, const Precedence prec, const InfixFunc func);
 
 		void defineMacro();
+
+        int parseModule(const string& name, const std::filesystem::path& filePath);
+        void importDecl(ASTModule& module);
+        int importModule(const string& name, const Token nameToken);
 
         #pragma region Expressions
 		ASTNodePtr expression(const int prec);

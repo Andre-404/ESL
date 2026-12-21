@@ -235,7 +235,9 @@ namespace typedASTParser{
 
         #pragma region Helpers
         // Variables
-        // Checks all imports to see if the symbol 'token' is imported
+        // Index of the module imported as 'alias'
+        int resolveAlias(const Token alias);
+        // Checks if 'symbol' is imported by name
         varPtr checkSymbol(const Token symbol);
         // Given a token and whether the operation is assigning or reading a variable, determines the correct symbol to use
         varPtr resolveGlobal(const Token symbol, const bool canAssign);

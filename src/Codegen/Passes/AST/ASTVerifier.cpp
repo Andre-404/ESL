@@ -29,7 +29,6 @@ void ASTVerifier::process(vector<ASTModule> &units) {
             }
             stmt->accept(this);
         }
-        checkAliasConflict(module);
         checkNamingConflicts(module, units);
     }
 }
@@ -233,43 +232,12 @@ void ASTVerifier::visitAdvanceStmt(AST::AdvanceStmt* stmt) {
 void ASTVerifier::visitReturnStmt(AST::ReturnStmt* stmt) {
     if (stmt->expr) stmt->expr->accept(this);
 }
-// Checks for duplicate aliases within the same module
-void ASTVerifier::checkAliasConflict(ASTModule& module){
-    unordered_map<string, Token> aliases;
-    for(auto [alias, depIdx] : module.importedModules){
-        if(alias.type == TokenType::NONE) continue;
-        if(aliases.contains(alias.getLexeme())){
-            errHandler.reportError("Alias already declared here.", aliases[alias.getLexeme()]);
-            errHandler.reportError("Duplicate use of alias.", alias);
-        }else aliases[alias.getLexeme()] = alias;
-    }
-}
-
+// Checks if a symbol this module exports is also imported
 void ASTVerifier::checkNamingConflicts(ASTModule& module, vector<ASTModule>& units){
-    unordered_map<string, string> symbols;
-    // Checks for duplicate symbols in imported files
-    for(int i = 0; i < module.importedModules.size(); i++){
-        auto [alias, depIdx] = module.importedModules[i];
-        Token pathToken = module.importedModulesPath[i];
-        if(alias.type != TokenType::NONE) continue;
-
-        for(auto exportedDecl : units[depIdx].exports){
-            string lexeme = exportedDecl->getName().getLexeme();
-            string depPath = units[depIdx].file->path;
-            if(symbols.contains(lexeme)){
-                string str = fmt::format("Ambiguous definition, symbol '{}' defined in '{}' and redefined in '{}', consider using an alias when importing.",
-                                         lexeme, symbols[lexeme], depPath);
-                errHandler.reportError(str, pathToken);
-            }else symbols[lexeme] = depPath;
-        }
-    }
-    // Checks if there is a conflict between the symbols defined in this module and its dependencies
-    for(auto exportedDecl : module.exports){
-        string lexeme = exportedDecl->getName().getLexeme();
-        if(symbols.contains(lexeme)){
-            string str = fmt::format("Ambiguous definition, symbol '{}' defined in '{}' and redefined here, consider using an alias when importing.",
-                                     lexeme, symbols[lexeme]);
-            errHandler.reportError(str, exportedDecl->getName());
-        }
+    for(auto& decl : module.exports){
+        auto it = module.importedNames.find(decl->getName().getLexeme());
+        if(it == module.importedNames.end()) continue;
+        errHandler.reportError(fmt::format("Ambiguous definition, symbol '{}' defined in '{}' and redefined here, consider using an alias when importing.",
+                                           it->first, units[it->second].name), decl->getName());
     }
 }

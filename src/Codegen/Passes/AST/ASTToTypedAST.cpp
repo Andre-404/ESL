@@ -395,19 +395,7 @@ void ASTTransformer::visitFuncLiteral(AST::FuncLiteral* expr) {
 void ASTTransformer::visitModuleAccessExpr(AST::ModuleAccessExpr* expr) {
     Token moduleAlias = expr->moduleName;
     Token symbol = expr->ident;
-    // First find the module with the correct alias
-    int module = -1;
-    for (auto [alias, depIndex] : units[curUnitIndex].importedModules) {
-        if (alias.equals(moduleAlias)) {
-            module = depIndex;
-            break;
-        }
-    }
-    if (module == -1) {
-        error(moduleAlias, "Module alias doesn't exist.");
-    }
-
-    AST::ASTModule& unit = units[module];
+    int module = resolveAlias(moduleAlias);
     string fullSymbol = computeFullSymbol(symbol.getLexeme(), module);
     if(globals.contains(fullSymbol)){
         auto ptr = globals.at(fullSymbol).valPtr;
@@ -418,7 +406,7 @@ void ASTTransformer::visitModuleAccessExpr(AST::ModuleAccessExpr* expr) {
         error(symbol, fmt::format("Classes aren't first class values."));
     }
 
-    error(symbol, fmt::format("Module '{}' with alias '{}' doesn't export this symbol.", unit.file->path, moduleAlias.getLexeme()));
+    error(symbol, fmt::format("Module '{}' with alias '{}' doesn't export this symbol.", units[module].name, moduleAlias.getLexeme()));
 }
 // This shouldn't ever be visited as every macro should be expanded after AST is generatefd
 void ASTTransformer::visitMacroExpr(AST::MacroExpr* expr) {
@@ -748,19 +736,28 @@ void ASTTransformer::visitReturnStmt(AST::ReturnStmt* stmt) {
 
 #pragma region Helpers
 // Variables
-// Checks all imports to see if the symbol 'token' is imported
+// Index of the module imported as 'alias'
+int ASTTransformer::resolveAlias(const Token alias){
+    auto& aliases = units[curUnitIndex].aliases;
+    auto it = aliases.find(alias.getLexeme());
+    if (it == aliases.end()) error(alias, "Module alias doesn't exist.");
+    return it->second;
+}
+// Checks if 'symbol' is imported by name
 varPtr ASTTransformer::checkSymbol(const Token symbol){
-    for (auto [alias, depIndex] : units[curUnitIndex].importedModules) {
-        string fullSymbol = computeFullSymbol(symbol.getLexeme(), depIndex);
-        if (alias.type == TokenType::NONE && globals.contains(fullSymbol)) {
-            Globalvar& gvar = globals.at(fullSymbol);
-            if(!gvar.isDefined){
-                error(symbol, fmt::format("Trying to access variable '{}' before it's initialized.", symbol.getLexeme()));
-            }
-            return gvar.valPtr;
-        }else if(alias.type == TokenType::NONE && globalClasses.contains(fullSymbol)){
-            error(symbol, "Classes aren't first class values.");
+    auto& imported = units[curUnitIndex].importedNames;
+    auto dep = imported.find(symbol.getLexeme());
+    if (dep == imported.end()) return nullptr;
+
+    string fullSymbol = computeFullSymbol(symbol.getLexeme(), dep->second);
+    if (globals.contains(fullSymbol)) {
+        Globalvar& gvar = globals.at(fullSymbol);
+        if(!gvar.isDefined){
+            error(symbol, fmt::format("Trying to access variable '{}' before it's initialized.", symbol.getLexeme()));
         }
+        return gvar.valPtr;
+    }else if(globalClasses.contains(fullSymbol)){
+        error(symbol, "Classes aren't first class values.");
     }
     return nullptr;
 }
@@ -1150,31 +1147,18 @@ std::shared_ptr<ClassChunkInfo> ASTTransformer::getClassInfoFromExpr(AST::ASTNod
         string fullSymbol = computeFullSymbol(symbol.getLexeme(), curUnitIndex);
         auto it = globalClasses.find(fullSymbol);
         if (it != globalClasses.end()) return it->second;
-        // Then check imported modules
-        for (auto [alias, depIndex] : units[curUnitIndex].importedModules) {
-            fullSymbol = computeFullSymbol(symbol.getLexeme(), depIndex);
-            if (alias.type == TokenType::NONE && globals.contains(fullSymbol)) {
-                return globalClasses.at(fullSymbol);
-            }
+        // Then check imported names
+        auto& imported = units[curUnitIndex].importedNames;
+        if (auto dep = imported.find(symbol.getLexeme()); dep != imported.end()) {
+            it = globalClasses.find(computeFullSymbol(symbol.getLexeme(), dep->second));
+            if (it != globalClasses.end()) return it->second;
         }
         error(symbol, "Class doesn't exist.");
     }
     else {
         auto moduleExpr = std::static_pointer_cast<AST::ModuleAccessExpr>(expr);
 
-        // First find the module with the correct alias
-        int module = -1;
-        for (auto [alias, depIndex] : units[curUnitIndex].importedModules) {
-            if (alias.equals(moduleExpr->moduleName)) {
-                module = depIndex;
-                break;
-            }
-        }
-        if (module == -1) {
-            error(moduleExpr->moduleName, "Module alias doesn't exist.");
-        }
-
-        string fullSymbol = computeFullSymbol(moduleExpr->ident.getLexeme(), module);
+        string fullSymbol = computeFullSymbol(moduleExpr->ident.getLexeme(), resolveAlias(moduleExpr->moduleName));
         if(globalClasses.contains(fullSymbol)) return globalClasses.at(fullSymbol);
         error(moduleExpr->ident, fmt::format("Symbol doesn't exist in module '{}'.", moduleExpr->moduleName.getLexeme()));
     }
@@ -1250,7 +1234,7 @@ void ASTTransformer::error(const string& message) noexcept(false){
 }
 
 string ASTTransformer::computeFullSymbol(string symbol, int moduleIndex){
-    return units[moduleIndex].file->name + std::to_string(moduleIndex) + "." + symbol;
+    return units[moduleIndex].file->name + "." + std::to_string(moduleIndex) + "." + symbol;
 }
 
 CFG::Block ASTTransformer::parseStmtsToBlock(vector<AST::ASTNodePtr>& stmts){

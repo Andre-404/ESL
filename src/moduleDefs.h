@@ -1,6 +1,5 @@
 #pragma once
 #include "common.h"
-#include <memory>
 
 enum class TokenType {
     // Single-character tokens.
@@ -31,11 +30,11 @@ enum class TokenType {
     CLASS, THIS,
     SWITCH, CASE, DEFAULT,
     LET, STATIC,
-    IMPORT, PUB, IS, NEW, OVERRIDE, CHECK, AS,
+    IMPORT, FROM, PUB, IS, NEW, OVERRIDE, CHECK, AS,
     SPAWN, DEFER,
     ADDMACRO, EXPR, TT,
 
-    NEWLINE, ERROR, NONE
+    ERROR, NONE
 };
 
 struct File {
@@ -43,10 +42,6 @@ struct File {
     // Raw src
     string sourceFile;
     string path;
-    File(const string _sourceFile, const string& _name, const string _path) : sourceFile(_sourceFile), name(_name), path(_path) {};
-    File() = default;
-
-    string getFullPath() { return path + name; }
 };
 
 // Span of characters in a source file of code
@@ -120,61 +115,11 @@ struct Token {
         syntheticStr = str;
     }
     string getLexeme() const {
-        if (type == TokenType::ERROR) return "Unexpected character.";
-        else if (isSynthetic) return syntheticStr;
+        if (isSynthetic) return syntheticStr;
         return str.getStr();
-    }
-    int getLength(){
-        if (type == TokenType::ERROR) return 0;
-        else if (isSynthetic) return syntheticStr.size();
-        return str.end - str.start;
     }
 
     bool equals(const Token& token) const {
         return type == token.type && getLexeme().compare(token.getLexeme()) == 0;
     }
-};
-
-struct ESLModule;
-
-namespace AST {
-    class ASTNode;
-    class ASTDecl;
-}
-
-struct Dependency {
-    Token alias;
-    Token pathString;// For error reporting in the compiler
-    ESLModule* module;
-
-    Dependency(Token _alias, Token _pathString, ESLModule* _module) : alias(_alias), pathString(_pathString), module(_module) {};
-};
-
-struct ESLModule {
-    File* file;
-    vector<Token> tokens;
-    vector<Dependency> deps;
-    // Whether the dependency tree of this module has been resolved, if it hasn't and we try to parse
-    // this module again we have a circular dependency and an error will be thrown
-    bool resolvedDeps;
-    // Used for topsort once we have resolved all dependencies
-    bool traversed;
-
-    int id;
-
-    // AST of this file
-    vector<std::shared_ptr<AST::ASTNode>> stmts;
-    // Exported declarations
-    vector<std::shared_ptr<AST::ASTDecl>> exports;
-    // Used by the compiler to look up if a global variable exists since globals are late bound
-    vector<std::shared_ptr<AST::ASTDecl>> topDeclarations;
-
-    ESLModule(vector<Token> _tokens, File* _file) {
-        static int count = 0;
-        tokens = _tokens;
-        file = _file;
-        resolvedDeps = false;
-        traversed = false;
-        id = count++;
-    };
 };

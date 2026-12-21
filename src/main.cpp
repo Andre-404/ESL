@@ -1,6 +1,5 @@
 #include <iostream>
 #include <filesystem>
-#include "Preprocessing/preprocessor.h"
 #include "ErrorHandling/errorHandler.h"
 #include "Parsing/parser.h"
 #include "Codegen/compiler.h"
@@ -56,16 +55,9 @@ int main(int argc, char* argv[]) {
     windowsSetTerminalProcessing();
 #endif
     errorHandler::ErrorHandler handler;
-    preprocessing::Preprocessor preprocessor(handler);
-    preprocessor.preprocessProject(path);
-    vector<ESLModule *> modules = preprocessor.getSortedUnits();
-    if(handler.hasErrors()){
-        handler.displayErrors();
-        exit(64);
-    }
     AST::Parser parser(handler);
 
-    vector<AST::ASTModule> ASTmodules = parser.parse(modules);
+    vector<AST::ASTModule> ASTmodules = parser.parse(path);
     AST::ASTVerifier verifier(handler);
     verifier.process(ASTmodules);
     if(handler.hasErrors()){

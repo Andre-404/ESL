@@ -1,6 +1,9 @@
 #include "parser.h"
 #include "../ErrorHandling/errorHandler.h"
 #include "../Includes/fmt/format.h"
+#include "../files.h"
+#include <algorithm>
+#include <utility>
 
 using std::make_shared;
 using namespace AST;
@@ -18,6 +21,10 @@ namespace AST {
             case TokenType::INCREMENT:
             case TokenType::DECREMENT:{
                 throw parser->error(token, "Prefix incrementing/decrementing is not supported.");
+            }
+            case TokenType::IMPORT:
+            case TokenType::FROM:{
+                throw parser->error(token, "Imports are only allowed at the top level of a file.");
             }
             case TokenType::NEW:{
                 // new keyword is followed by a call to the class that is being instantiated, class must be an identifier
@@ -258,6 +265,8 @@ Parser::Parser(errorHandler::ErrorHandler& errorH) : errHandler(errorH) {
     // Doesn't work, but exists to throw an error and let the user know
     addPrefix(TokenType::INCREMENT, Precedence::UNARY_PREFIX, parsePrefix);
     addPrefix(TokenType::DECREMENT, Precedence::UNARY_PREFIX, parsePrefix);
+    addPrefix(TokenType::IMPORT, Precedence::UNARY_PREFIX, parsePrefix);
+    addPrefix(TokenType::FROM, Precedence::UNARY_PREFIX, parsePrefix);
     addPrefix(TokenType::NEW, Precedence::UNARY_PREFIX, parsePrefix);
 
     addPrefix(TokenType::IDENTIFIER, Precedence::PRIMARY, parseLiteral);
@@ -325,36 +334,119 @@ Parser::Parser(errorHandler::ErrorHandler& errorH) : errHandler(errorH) {
 #pragma endregion
 }
 
-vector<ASTModule> Parser::parse(vector<ESLModule*>& modules) {
-    // Modules are already sorted using topsort
-    vector<ASTModule> parsedModules;
-    parsedModules.resize(modules.size());
-    for (int i = 0; i < modules.size(); i++) {
-        // Parse tokenized source into AST
-        currentContainer = &modules[i]->tokens;
-        currentPtr = 0;
-        parsedModules[i].file = modules[i]->file;
-        // Converts dependencies from ESLModules to alias + ASTModule(referenced by pos in array)
-        for(Dependency dep : modules[i]->deps){
-            parsedModules[i].importedModules.emplace_back(dep.alias, dep.module->id);
-            parsedModules[i].importedModulesPath.push_back(dep.pathString);
-        }
-        while (!isAtEnd()) {
-            try {
-                if (match(TokenType::ADDMACRO)) {
-                    defineMacro();
-                    continue;
-                }
-                parsedModules[i].stmts.push_back(topLevelDeclaration(parsedModules[i]));
-            }
-            catch (ParserException& e) {
-                sync();
-            }
-        }
-        expandMacros(parsedModules[i]);
+vector<ASTModule> Parser::parse(const string& entryPath) {
+    std::filesystem::path p = std::filesystem::absolute(entryPath).lexically_normal();
+    if (p.extension() != ".esl" || !std::filesystem::is_regular_file(p)) {
+        errHandler.reportUnrecoverableError(fmt::format("Couldn't find {}.esl", p.stem().string()));
     }
-    for(ESLModule* module : modules) delete module;
-    return parsedModules;
+    rootDir = p.parent_path();
+    parseModule(p.stem().string(), p);
+    return std::move(parsedModules);
+}
+
+int Parser::parseModule(const string& name, const std::filesystem::path& filePath) {
+    moduleIndices[name] = -1;
+    ASTModule module;
+    module.name = name;
+    module.file = new File {
+        .name = filePath.stem().string(),
+        .sourceFile = readFile(filePath),
+        .path = filePath.parent_path().generic_string()
+    };
+    vector<Token> tokens = tokenize(module.file, errHandler);
+
+    // Save the importing module's position
+    vector<Token>* importerContainer = std::exchange(currentContainer, &tokens);
+    int importerPtr = std::exchange(currentPtr, 0);
+    while (!isAtEnd()) {
+        try {
+            if (match(TokenType::ADDMACRO)) defineMacro();
+            else if (match({TokenType::IMPORT, TokenType::FROM})) importDecl(module);
+            else module.stmts.push_back(topLevelDeclaration(module));
+        }
+        catch (ParserException& e) {
+            sync();
+        }
+    }
+    expandMacros(module);
+    currentContainer = importerContainer;
+    currentPtr = importerPtr;
+
+    parsedModules.push_back(std::move(module));
+    return moduleIndices[name] = parsedModules.size() - 1;
+}
+
+// import a.b [as c];
+// from a.b import *;
+// from a.b import f, g;
+void Parser::importDecl(ASTModule& module) {
+    bool isFrom = previous().type == TokenType::FROM;
+    Token first = consume(TokenType::IDENTIFIER, "Expected a module name.");
+    Token last = first;
+    string name = first.getLexeme();
+    while (match(TokenType::DOT)) {
+        last = consume(TokenType::IDENTIFIER, "Expected a module name after '.'.");
+        name += "." + last.getLexeme();
+    }
+    Token nameToken { Span(first.str.start, last.str.end, first.str.sourceFile), TokenType::IDENTIFIER };
+
+    Token alias = last;
+    vector<Token> symbols;
+    if (isFrom) {
+        consume(TokenType::IMPORT, "Expected 'import' after the module name.");
+        if (!match(TokenType::STAR)) {
+            do symbols.push_back(consume(TokenType::IDENTIFIER, "Expected a name to import."));
+                while (match(TokenType::COMMA));
+        }
+    }
+    else if (match(TokenType::AS)) alias = consume(TokenType::IDENTIFIER, "Expected an alias after 'as'.");
+
+    int index = importModule(name, nameToken);
+    consume(TokenType::SEMICOLON, "Expected ';' after import.");
+    if (!isFrom) {
+        auto [it, isNew] = module.aliases.try_emplace(alias.getLexeme(), index);
+        if (!isNew)
+            error(alias, fmt::format("Alias '{}' already refers to module '{}'.", it->first, parsedModules[it->second].name));
+        return;
+    }
+    auto& exports = parsedModules[index].exports;
+    auto bindName = [&](const string& symbol, const Token& token) {
+        auto [it, isNew] = module.importedNames.try_emplace(symbol, index);
+        // A name imported twice from the same module isn't ambiguous
+        if (isNew || it->second == index) return;
+        error(
+            token,
+            fmt::format(
+                "Ambiguous definition, symbol '{}' defined in '{}' and redefined in '{}', consider using an alias when importing.",
+                symbol, parsedModules[it->second].name, name
+            )
+        );
+    };
+    if (symbols.empty()) {
+        for (auto& decl : exports)
+            bindName(decl->getName().getLexeme(), nameToken);
+    }
+    for (Token& symbol : symbols) {
+        if (std::ranges::any_of(exports, [&](auto& decl) { return decl->getName().equals(symbol); }))
+            bindName(symbol.getLexeme(), symbol);
+        else error(symbol, fmt::format("Module '{}' doesn't export '{}'.", name, symbol.getLexeme()));
+    }
+}
+
+// Returns the module's index in parsedModules, parses it on its first import
+int Parser::importModule(const string& name, const Token nameToken) {
+    auto it = moduleIndices.find(name);
+    if (it != moduleIndices.end()) {
+        if (it->second == -1) throw error(nameToken, fmt::format("Cyclical import of module '{}'.", name));
+        return it->second;
+    }
+    string relativePath = name + ".esl";
+    std::replace(relativePath.begin(), relativePath.begin() + name.size(), '.', '/');
+    std::filesystem::path filePath = rootDir / relativePath;
+    if (!std::filesystem::is_regular_file(filePath)) {
+        throw error(nameToken, fmt::format("No module named '{}', expected it at {}.", name, filePath.string()));
+    }
+    return parseModule(name, filePath);
 }
 
 void Parser::defineMacro() {
@@ -791,7 +883,8 @@ Token Parser::consume(const TokenType type, const string msg) {
 }
 
 ParserException Parser::error(const Token token, const string msg) {
-    if (parseMode != ParseMode::Matcher) {
+    // The scanner already reported the error at an ERROR token
+    if (parseMode != ParseMode::Matcher && token.type != TokenType::ERROR) {
         errHandler.reportError(msg, token);
     }
     return ParserException();
@@ -865,6 +958,8 @@ void Parser::sync() {
             case TokenType::RIGHT_BRACE:
             case TokenType::STATIC:
             case TokenType::PUB:
+            case TokenType::IMPORT:
+            case TokenType::FROM:
                 return;
             default: break;
         }

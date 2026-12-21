@@ -1,5 +1,6 @@
 #pragma once
 #include "../moduleDefs.h"
+#include <memory>
 
 namespace AST {
 	using std::shared_ptr;
@@ -129,10 +130,12 @@ namespace AST {
 
     struct ASTModule{
         File* file;
-        // Alias + index of dependency, used to resolve references to exported symbols
-        vector<std::pair<Token,int>> importedModules;
-        // Same order as importedModules, used to report errors that happened from importing module with index i
-        vector<Token> importedModulesPath;
+        // Dotted module name, e.g. util.strings
+        string name;
+        // `import a.b [as c]`: c, or b without 'as', to the module's index
+        unordered_map<string, int> aliases;
+        // `from a.b import f, g` or `*`: each name to the index of the module that exports it
+        unordered_map<string, int> importedNames;
         // AST of this file
         vector<std::shared_ptr<AST::ASTNode>> stmts;
         // Exported declarations

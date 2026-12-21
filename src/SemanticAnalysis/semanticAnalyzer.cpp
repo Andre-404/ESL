@@ -1,5 +1,6 @@
 #include "semanticAnalyzer.h"
 #include <iostream>
+#include <algorithm>
 #include "../Includes/fmt/format.h"
 #include "../Codegen/Passes/AST/closureConverter.h"
 #include "../ErrorHandling/errorHandler.h"
@@ -30,19 +31,19 @@ SemanticAnalyzer::SemanticAnalyzer() {
     generateSemanticTokens = false;
 }
 
-string SemanticAnalyzer::highlight(vector<ESLModule *> &_units, ESLModule* unitToHighlight, unordered_map<string, std::unique_ptr<AST::Macro>>& macros){
+string SemanticAnalyzer::highlight(vector<AST::ASTModule> &_units, AST::ASTModule* unitToHighlight, unordered_map<string, std::unique_ptr<AST::Macro>>& macros){
     units = _units;
-    for (ESLModule* unit : units) {
-        if(unit == unitToHighlight) generateSemanticTokens = true;
-        curUnit = unit;
+    for (AST::ASTModule& unit : units) {
+        if(&unit == unitToHighlight) generateSemanticTokens = true;
+        curUnit = &unit;
 
-        for (const auto decl : unit->topDeclarations) {
+        for (const auto decl : unit.topDeclarations) {
             globals.emplace_back(decl->getName(), decl->getType());
         }
-        for (int i = 0; i < unit->stmts.size(); i++) {
+        for (int i = 0; i < unit.stmts.size(); i++) {
             //doing this here so that even if a error is detected, we go on and possibly catch other(valid) errors
             try {
-                unit->stmts[i]->accept(this);
+                unit.stmts[i]->accept(this);
             }
             catch (SemanticAnalyzerException e) {
                 // Do nothing, only used for unwinding the stack
@@ -72,7 +73,6 @@ string SemanticAnalyzer::highlight(vector<ESLModule *> &_units, ESLModule* unitT
             }
         }
     }
-    for (ESLModule* unit : units) delete unit;
     string final = "[";
     for(auto token : semanticTokens){
         final += token.toJSON() + ",";
@@ -82,18 +82,18 @@ string SemanticAnalyzer::highlight(vector<ESLModule *> &_units, ESLModule* unitT
     return final;
 }
 
-string SemanticAnalyzer::generateDiagnostics(vector<ESLModule *> &_units){
+string SemanticAnalyzer::generateDiagnostics(vector<AST::ASTModule> &_units){
     units = _units;
     vector<string> previousErrors;
-    for (ESLModule *unit: units) {
-        curUnit = unit;
-        for (const auto decl: unit->topDeclarations) {
+    for (AST::ASTModule &unit: units) {
+        curUnit = &unit;
+        for (const auto decl: unit.topDeclarations) {
             globals.emplace_back(decl->getName(), decl->getType());
         }
-        for (int i = 0; i < unit->stmts.size(); i++) {
+        for (int i = 0; i < unit.stmts.size(); i++) {
             //doing this here so that even if a error is detected, we go on and possibly catch other(valid) errors
             try {
-                unit->stmts[i]->accept(this);
+                unit.stmts[i]->accept(this);
             }
             catch (SemanticAnalyzerException e) {
                 // Do nothing, only used for unwinding the stack
@@ -102,7 +102,6 @@ string SemanticAnalyzer::generateDiagnostics(vector<ESLModule *> &_units){
         curGlobalIndex = globals.size();
         curUnitIndex++;
     }
-    for (ESLModule* unit : units) delete unit;
     string final = "[";
     for(auto& str : previousErrors) final += str + ",";
     if(diagnostics.empty() && !previousErrors.empty()) final.pop_back();
@@ -811,31 +810,30 @@ SemanticAnalyzerException SemanticAnalyzer::error(Token token, const string& msg
     throw SemanticAnalyzerException();
 }
 
-// For every dependency that's imported without an alias, check if any of its exports match 'symbol', return -1 if not
-int SemanticAnalyzer::checkSymbol(Token symbol) {
-    string lexeme = symbol.getLexeme();
-    for (Dependency dep : curUnit->deps) {
-        auto& decls = dep.module->topDeclarations;
-        if (dep.alias.type == TokenType::NONE) {
-            int globalIndex = 0;
-            for (int i = 0; i < units.size(); i++) {
-                if (units[i] == dep.module) break;
-                globalIndex += units[i]->topDeclarations.size();
+// Index in globals of 'symbol' if the module exports it, -1 if it doesn't
+int SemanticAnalyzer::resolveExport(int module, Token symbol) {
+    int index = 0;
+    for (auto& unit : units.first(module)) index += unit.topDeclarations.size();
+    for (auto& decl : units[module].topDeclarations) {
+        if (decl->getName().equals(symbol) && std::ranges::contains(units[module].exports, decl)) {
+            string _type;
+            switch(decl->getType()){
+                case AST::ASTDeclType::VAR: _type = "variable"; break;
+                case AST::ASTDeclType::FUNCTION: _type = "function"; break;
+                case AST::ASTDeclType::CLASS: _type = "class"; break;
             }
-            for(int i = 0; i < decls.size(); i++){
-                if(!decls[i]->getName().equals(symbol)) continue;
-                string _type;
-                switch(decls[i]->getType()){
-                    case AST::ASTDeclType::VAR: _type = "variable"; break;
-                    case AST::ASTDeclType::FUNCTION: _type = "function"; break;
-                    case AST::ASTDeclType::CLASS: _type = "class"; break;
-                }
-                createSemanticToken(symbol, _type, {"readonly"});
-                return globalIndex + i;
-            }
+            createSemanticToken(symbol, _type, {"readonly"});
+            return index;
         }
+        index++;
     }
     return -1;
+}
+
+// Returns -1 if 'symbol' isn't imported by name
+int SemanticAnalyzer::checkSymbol(Token symbol) {
+    auto it = curUnit->importedNames.find(symbol.getLexeme());
+    return it == curUnit->importedNames.end() ? -1 : resolveExport(it->second, symbol);
 }
 
 int SemanticAnalyzer::resolveGlobal(Token symbol, bool canAssign) {
@@ -885,46 +883,13 @@ int SemanticAnalyzer::resolveGlobal(Token symbol, bool canAssign) {
 // Checks if 'variable' exists in a module which was imported with the alias 'moduleAlias',
 // If it exists return the index of the 'variable' in globals array
 uint32_t SemanticAnalyzer::resolveModuleVariable(Token moduleAlias, Token variable) {
-    //first find the module with the correct alias
-    Dependency* depPtr = nullptr;
-    for (Dependency dep : curUnit->deps) {
-        if (dep.alias.equals(moduleAlias)) {
-            depPtr = &dep;
-            break;
-        }
-    }
-    if (depPtr == nullptr) {
-        throw error(moduleAlias, "Module alias doesn't exist.");
-    }
-
+    auto it = curUnit->aliases.find(moduleAlias.getLexeme());
+    if (it == curUnit->aliases.end()) throw error(moduleAlias, "Module alias doesn't exist.");
     createSemanticToken(moduleAlias, "namespace");
 
-    ESLModule* unit = depPtr->module;
-    int index = 0;
-    for (auto& i : units) {
-        if (i != unit) {
-            index += i->topDeclarations.size();
-            continue;
-        }
-        // Checks every export of said module against 'variable'
-        for (auto decl : unit->exports) {
-            if (decl->getName().equals(variable)) {
-                string _type;
-                switch(decl->getType()){
-                    case AST::ASTDeclType::VAR: _type = "variable"; break;
-                    case AST::ASTDeclType::FUNCTION: _type = "function"; break;
-                    case AST::ASTDeclType::CLASS: _type = "class"; break;
-                }
-                createSemanticToken(variable, _type, {"readonly"});
-                return index;
-            }
-            index++;
-        }
-    }
-
-    throw error(variable, fmt::format("Module {} doesn't export this symbol.", depPtr->alias.getLexeme()));
-    // Never hit
-    return -1;
+    int index = resolveExport(it->second, variable);
+    if (index == -1) throw error(variable, fmt::format("Module {} doesn't export this symbol.", moduleAlias.getLexeme()));
+    return index;
 }
 
 void SemanticAnalyzer::createSemanticToken(Token token, string type, std::vector<string> modifiers){

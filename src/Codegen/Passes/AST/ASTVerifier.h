@@ -49,7 +49,6 @@ namespace AST {
         int switchDepth;
         errorHandler::ErrorHandler& errHandler;
 
-        void checkAliasConflict(ASTModule& module);
         void checkNamingConflicts(ASTModule& module, vector<ASTModule>& units);
     };
 }

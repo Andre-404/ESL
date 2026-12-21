@@ -1,7 +1,6 @@
 #pragma once
 
 #include "common.h"
+#include <filesystem>
 
-string readFile(char* path);
-string readFile(const char* path);
-string readFile(const string& path);
+string readFile(const std::filesystem::path& path);
