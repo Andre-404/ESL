@@ -41,7 +41,8 @@ namespace gc {
     bool remove_cleanup(int64_t id);
     // Stack that can be used for coroutines, never moved, scanned conservativly
     // Pointer returned is the top of the stack (high addr)
-    void* alloc_stack(size_t bytes);
+    // Collects if there is no room, and aborts if that didn't make any
+    void* alloc_stack(tcb_handle* handle, size_t bytes);
     // Free it on the thread that ran its coroutine
     void free_stack(tcb_handle* handle, void* top, size_t bytes);
     namespace detail {

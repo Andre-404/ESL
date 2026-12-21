@@ -84,7 +84,7 @@ namespace gc::detail {
                 for (auto word : words) {
                     auto p = to_possible_ptr(word);
                     auto obj = get_base(p);
-                    auto prev = p ? get_base(p - 1) : nullptr;
+                    auto prev = get_base((uint8_t*)((uintptr_t)p - 1));
 
                     if (obj) push_obj(buf, obj, pin);
                     // prev + size to help filter out atleast some false reports

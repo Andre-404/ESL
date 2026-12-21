@@ -74,8 +74,9 @@ namespace gc::detail {
     public:
         explicit pg_manager(scavenge_policy policy = {}) : _allocator(policy), _buckets(), _partial() {}
 
-        // Can't use head_from_ptr immediatelly since ptr might land outside of allocated meta array
+        // ptr can be any word, null if it isn't in an active page
         pg_meta* pg_from_ptr(void* ptr) {
+            if (!heap_layout::in_heap(ptr)) return nullptr;
             auto pg = pg_meta::pg_from_ptr(ptr);
             return _allocator.pg_active(pg) ? pg_meta::head_from_ptr(ptr) : nullptr;
         }

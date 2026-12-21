@@ -42,8 +42,7 @@ namespace gc::detail {
         std::size_t committed() const { return _committed.load(std::memory_order_acquire); }
 
         bool pg_active(pg_meta* pg) const {
-            auto off = pg - _hdrs;
-            if (off < 0 || (std::size_t)off >= _committed.load(std::memory_order_acquire)) return false;
+            if (std::size_t(pg - _hdrs) >= _committed.load(std::memory_order_acquire)) return false;
             return pg->is_active();
         }
     };

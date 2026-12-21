@@ -60,7 +60,9 @@ namespace gc::detail {
 
         std::atomic<int32_t> _next;
         const uint8_t _szclass;
-        std::atomic<uint8_t> _flags;
+        // Not a std::atomic: its constructor writes with a plain store, and a stack scan can be reading
+        // the flags while the header is built. Every access goes through std::atomic_ref
+        uint8_t _flags;
         // Dirty, but allows us to save on size since continuations don't use the bitmap
         union {
             dual_bitmap _bits;
@@ -71,9 +73,9 @@ namespace gc::detail {
             return f_first_in_run | (block_sz > config::page_sz ? f_has_cont : 0);
         }
 
-        bool test_flag(pg_flag f, std::memory_order mo = std::memory_order_relaxed) const { return (_flags.load(mo) & f) != 0; }
-        void set_flag(pg_flag f, std::memory_order mo = std::memory_order_relaxed) { _flags.fetch_or(f, mo); }
-        void clear_flag(pg_flag f, std::memory_order mo = std::memory_order_relaxed) { _flags.fetch_and(uint8_t(~f), mo); }
+        bool test_flag(pg_flag f, std::memory_order mo = std::memory_order_relaxed) const { return (std::atomic_ref<const uint8_t> { _flags }.load(mo) & f) != 0; }
+        void set_flag(pg_flag f, std::memory_order mo = std::memory_order_relaxed) { std::atomic_ref { _flags }.fetch_or(f, mo); }
+        void clear_flag(pg_flag f, std::memory_order mo = std::memory_order_relaxed) { std::atomic_ref { _flags }.fetch_and(uint8_t(~f), mo); }
 
         std::pair<std::atomic_ref<size_t>, uint64_t> mark_at(size_t i) const {
             return {
@@ -93,12 +95,13 @@ namespace gc::detail {
 
         // For pages following the header
         explicit pg_meta(int32_t offset, size_t num_pages)  : _next(-offset), _szclass(0),
-            _flags(0), _run_pages(num_pages) {}
+            _run_pages(num_pages) { std::atomic_ref { _flags }.store(0, std::memory_order_relaxed); }
 
     public:
         explicit pg_meta(size_t block_sz, uint64_t* alloc, uint64_t* mark) : _next(sll_null),
-            _szclass(config::sz_to_class(block_sz)), _flags(hdr_flags(block_sz)), _bits(alloc, mark)
+            _szclass(config::sz_to_class(block_sz)), _bits(alloc, mark)
         {
+            std::atomic_ref { _flags }.store(hdr_flags(block_sz), std::memory_order_relaxed);
             // Large obj pages are handed out with their alloc bit clear on purpose, the object
             // isn't constructed yet. arena publishes it once it is (see arena::publish_big)
         }

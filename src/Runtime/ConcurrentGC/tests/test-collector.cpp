@@ -474,7 +474,7 @@ TEST_F(CollectorTest, FreeingAStackStopsItsScan) {
     auto& info = t.get_mark_info();
     std::array<size_t, 8> own {};
     info.set_stack(own.data() + own.size());
-    auto* top = (size_t*)gc->alloc_stack(sz);
+    auto* top = (size_t*)gc->alloc_stack(&t, sz);
     ASSERT_NE(top, nullptr);
     info.switch_stack(top, own.data());
     info.switch_stack(top - 4);
@@ -649,6 +649,30 @@ TEST_F(CollectorCycleTest, StatsCanBeReadWhileCyclesRun) {
     EXPECT_GE(gc->stats().cycles, 5u);
 }
 
+// A stale word can point at a page while another thread builds a run there. Run under tsan
+TEST_F(CollectorCycleTest, StackScansReadPagesBeingBuilt) {
+    std::atomic<bool> done { false };
+    auto* t = make_tcb();
+    auto scanned = std::thread { [&] {
+        gc->thd_prologue(t);
+        std::array<size_t, 1024> words;
+        t->get_mark_info().set_stack(words.data() + words.size());
+        auto* heap = heap_layout::heap(fresh(64, t));
+        for (size_t i = 0; i < words.size(); ++i) words[i] = size_t(heap + i * config::page_sz);
+        while (!done) poll(t);
+        gc->delete_tcb(t);
+    } };
+    auto* b = make_tcb();
+    std::thread { [&] {
+        gc->thd_prologue(b);
+        for (int i = 0; i < 200'000 && gc->stats().cycles < 50; ++i) { ASSERT_NE(fresh(40'000, b), nullptr); poll(b); }
+        gc->delete_tcb(b);
+    } }.join();
+    done = true;
+    scanned.join();
+    EXPECT_GE(gc->stats().cycles, 50u);
+}
+
 TEST_F(CollectorCycleTest, ManyCyclesLeaveTheCollectorUsable) {
     churn_until_cycles(20);
     ASSERT_GE(gc->stats().cycles, 20u);
@@ -809,7 +833,7 @@ namespace {
             collector* gc;
             tcb* t;
             std::function<void(test_coroutine&)> f;
-            size_t* top = (size_t*)gc->alloc_stack(sz);
+            size_t* top = (size_t*)gc->alloc_stack(t, sz);
             // On the coroutine stack, where fcontext saves registers, so its scan sees them
             ucontext_t& self = *new ((uint8_t*)top - ((sizeof(ucontext_t) + 15) & ~15)) ucontext_t {};
             ucontext_t sched;

@@ -118,7 +118,8 @@ namespace gc::detail {
         // Requests a cycle once alloc, the external cost and the live set pass the trigger
         void request_if_over(size_t alloc);
         [[gnu::cold, clang::noinline]] void alloc_update(tcb* t, size_t debt);
-        [[gnu::cold, clang::noinline]] managed* force_collection(size_t sz, tcb* handle);
+        // Collects and retries try_alloc, aborts if there is still no room for sz bytes
+        [[gnu::cold, clang::noinline]] void* force_collection(size_t sz, tcb* handle, function_ref<void*() const> try_alloc);
 
     public:
         explicit collector(uint8_t& flag, gc_tuning tuning = {})
@@ -159,9 +160,10 @@ namespace gc::detail {
 
         managed* alloc(size_t sz, tcb* handle);
         // GC uses the top 32 bytes of the stack to keep track of it with a linked list structure
-        void* alloc_stack(size_t bytes) {
+        void* alloc_stack(tcb* t, size_t bytes) {
             auto* base = (uint8_t*)_pg_manager.new_stack(bytes);
-            if (!base) return nullptr;
+            if (!base) [[unlikely]]
+                base = (uint8_t*)force_collection(bytes, t, [&] { return _pg_manager.new_stack(bytes); });
             auto* top = base + bytes - sizeof(stack_meta);
             return new (top) stack_meta { .top = (size_t*)top };
         }

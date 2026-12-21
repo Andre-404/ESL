@@ -28,12 +28,12 @@ std::vector<tcb *> collector::post_with_state(uint8_t flags, uint8_t op)  {
     return blocked;
 }
 
-[[gnu::cold, clang::noinline]] managed* collector::force_collection(size_t sz, tcb* t) {
+[[gnu::cold, clang::noinline]] void* collector::force_collection(size_t sz, tcb* t, function_ref<void*() const> try_alloc) {
     for (int attempt = 0; attempt < 2; attempt++) {
         _collection_req.request_express();
 
         run_blocked(t, [&] { _collection_req.await_express_served(); });
-        if (auto res = t->get_arena().alloc(sz, _pg_manager)) return res;
+        if (auto res = try_alloc()) return res;
     }
 
     std::cerr << "Thread " << std::this_thread::get_id()
@@ -375,7 +375,8 @@ managed *collector::alloc(size_t sz, tcb * t) {
     assert(t->is_running() && "a blocked thread can't touch the heap");
     auto& arena = t->get_arena();
     auto res = arena.alloc(sz, _pg_manager);
-    if (!res) [[unlikely]] res = force_collection(sz, t);
+    if (!res) [[unlikely]]
+        res = (managed*)force_collection(sz, t, [=, this] { return t->get_arena().alloc(sz, _pg_manager); });
     if (!state_is(gc_state::none))
         pg_meta::head_from_ptr(res)->record_mark(res);
     // Only add size when allocation goes through
