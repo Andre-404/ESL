@@ -43,12 +43,12 @@ unique_ptr<var_decl> parser::parse_var(const Token& keyword) {
 unique_ptr<func_decl> parser::parse_func(const Token& keyword) {
     const Token& name = consume(IDENTIFIER, "Expected a function name.");
     consume(LEFT_PAREN, "Expect '(' after function name.");
-    vector<ast_var> params = parse_params();
+    vector<Token> params = parse_params();
     return make_unique<func_decl>(name, std::move(params), parse_func_body(), keyword);
 }
 
-vector<ast_var> parser::parse_params() {
-    vector<ast_var> params;
+vector<Token> parser::parse_params() {
+    vector<Token> params;
     if (!check(RIGHT_PAREN)) {
         do {
             const Token& name = consume(IDENTIFIER, "Expect argument name");

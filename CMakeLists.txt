@@ -77,8 +77,6 @@ add_executable(ESL
         src/Runtime/oldNativeFunctions.h
         src/Runtime/oldNativeFunctions.cpp
         src/Includes/unorderedDense.h
-        src/Codegen/Passes/AST/closureConverter.h
-        src/Codegen/Passes/AST/closureConverter.cpp
         src/SemanticAnalysis/semanticAnalyzer.h
         src/SemanticAnalysis/semanticAnalyzer.cpp
         src/Runtime/JIT/JIT.h

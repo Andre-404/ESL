@@ -17,22 +17,15 @@ ASTTransformer::ASTTransformer(vector<AST::ast_module_ptr> &_units, errorHandler
 }
 
 std::pair<std::shared_ptr<CFG::Function>, vector<File*>>
-ASTTransformer::run(AST::free_var_map _freevarMap){
-    freevarMap = std::move(_freevarMap);
+ASTTransformer::run(){
     current = new CurrentChunkInfo(nullptr, FuncType::TYPE_SCRIPT, "func.main");
     declareNativeFunctions();
     for (auto& unit : units) {
         curUnit = unit.get();
         sourceFiles.push_back(unit->file);
         for (int i = 0; i < unit->stmts.size(); i++) {
-            // Doing this here so that even if an error is detected, we go on and possibly catch other(valid) errors
-            try {
-                auto stmts = evalASTStmt(unit->stmts[i]);
-                current->func->block.stmts.insert(current->func->block.stmts.end(), stmts.begin(), stmts.end());
-            }
-            catch (TransformerException e) {
-                // Do nothing, only used for unwinding the stack
-            }
+            auto stmts = tryASTStmt(unit->stmts[i]);
+            current->func->block.stmts.insert(current->func->block.stmts.end(), stmts.begin(), stmts.end());
         }
     }
     auto fn = current->func;
@@ -325,26 +318,7 @@ static string classContainsMethod(string publicField, std::shared_ptr<ClassChunk
 
 static int anonFuncCounter = 0;
 void ASTTransformer::visit(AST::func_literal& expr) {
-    auto freevars = freevarMap.at(&expr);
-
     createNewFunc("anonfunc." + std::to_string(anonFuncCounter++), expr.args.size(), FuncType::TYPE_FUNC);
-
-    // Upvalues are gathered from the enclosing function
-    for(int i = 0; i < freevars.size(); i++){
-        auto& freevar = freevars[i];
-
-        std::shared_ptr<CFG::VarDecl> freevarPtr = nullptr;
-        std::shared_ptr<CFG::VarDecl> varToCapturePtr = nullptr;
-
-        if(freevar.is_local) varToCapturePtr = current->enclosing->locals[freevar.index].ptr;
-        else varToCapturePtr = current->enclosing->freevars[freevar.index].ptr;
-
-        freevarPtr = std::make_shared<CFG::VarDecl>(CFG::VarType::FREEVAR);
-        // Sets upvalue in CurrentChunkInfo, used when resolving freevars in readVar and storeToVar
-        current->freevars.emplace_back(freevar.name, freevarPtr);
-        // Sets up the (enclosing var -> upvalue) pairs
-        current->freevarPtrs.emplace_back(varToCapturePtr, freevarPtr);
-    }
 
     // endScope is in endFuncDecl
     auto scopeEdge = beginScope(expr.body->start);
@@ -352,15 +326,14 @@ void ASTTransformer::visit(AST::func_literal& expr) {
     declareFuncArgs(expr.args);
     current->func->block = parseStmtsToBlock(expr.body->statements);
     current->func->block.stmts.insert(current->func->block.stmts.begin(), scopeEdge);
-    auto fvars = current->freevarPtrs;
+    vector<std::pair<varPtr, varPtr>> captures;
+    for (auto& capture : current->captures) captures.emplace_back(capture.outer, capture.inner);
     auto func = endFuncDecl(expr.body->end);
-    vector<Token> params;
-    for (auto& arg : expr.args) params.push_back(arg.name);
 
-    auto dbg = AST::FuncLiteralDebugInfo(expr.keyword, params);
+    auto dbg = AST::FuncLiteralDebugInfo(expr.keyword, expr.args);
 
-    returnedExpr = std::make_shared<CFG::CreateClosureExpr>(func, fvars, dbg);
-    func->fnTy = std::make_shared<types::FunctionType>(params.size(), types::getBasicType(types::TypeFlag::ANY), freevars.size() > 0);
+    returnedExpr = std::make_shared<CFG::CreateClosureExpr>(func, captures, dbg);
+    func->fnTy = std::make_shared<types::FunctionType>(expr.args.size(), types::getBasicType(types::TypeFlag::ANY), captures.size() > 0);
     returnedExpr->exprType = func->fnTy;
 }
 void ASTTransformer::visit(AST::name_expr& expr) {
@@ -389,12 +362,12 @@ void ASTTransformer::visit(AST::macro_expr& expr) {
 }
 
 void ASTTransformer::visit(AST::var_decl& decl) {
-    string fullGlobalSymbol = computeFullSymbol(decl.var.name.getLexeme(), *curUnit);
+    string fullGlobalSymbol = computeFullSymbol(decl.name.getLexeme(), *curUnit);
 
     varPtr var;
-    if(decl.var.type == AST::ast_var_type::GLOBAL){
+    if(current->scopeDepth == 0){
         var = declareGlobalVar(fullGlobalSymbol, CFG::VarType::GLOBAL);
-    }else var = declareLocalVar(decl.var);
+    }else var = declareLocalVar(decl.name);
 
     // Compile the right side of the declaration, if there is no right side, the variable is initialized as nil
 
@@ -405,11 +378,11 @@ void ASTTransformer::visit(AST::var_decl& decl) {
         initializer = evalASTExpr(decl.value);
     }
 
-    if(decl.var.type == AST::ast_var_type::GLOBAL){
+    if(current->scopeDepth == 0){
         defineGlobalVar(fullGlobalSymbol, AST::VarDeclDebugInfo(decl.keyword, decl.get_name()));
     }else defineLocalVar(AST::VarDeclDebugInfo(decl.keyword, decl.get_name()));
 
-    auto toStore = current->set_antecedents(std::make_shared<CFG::ExprStmt>(storeToVar(decl.var.name, decl.op, initializer)));
+    auto toStore = current->set_antecedents(std::make_shared<CFG::ExprStmt>(storeToVar(decl.name, decl.op, initializer)));
     nodesToReturn = {var, toStore};
 }
 
@@ -429,11 +402,9 @@ void ASTTransformer::visit(AST::func_decl& decl) {
     current->func->block.stmts.insert(current->func->block.stmts.begin(), scopeEdge);
     auto func = endFuncDecl(decl.body->end);
 
-    vector<Token> params;
-    for (auto& arg : decl.args) params.push_back(arg.name);
-    auto dbg = AST::FuncDeclDebugInfo(decl.keyword, decl.name, params);
+    auto dbg = AST::FuncDeclDebugInfo(decl.keyword, decl.name, decl.args);
 
-    func->fnTy = std::make_shared<types::FunctionType>(params.size(), types::getBasicType(types::TypeFlag::ANY), false);
+    func->fnTy = std::make_shared<types::FunctionType>(decl.args.size(), types::getBasicType(types::TypeFlag::ANY), false);
     nodesToReturn = {name, std::make_shared<CFG::FuncDecl>(func, dbg, name->uuid)};
 }
 void ASTTransformer::visit(AST::class_decl& decl) {
@@ -519,9 +490,7 @@ void ASTTransformer::visit(AST::class_decl& decl) {
     for (auto& m : decl.methods) {
         string str = m.method->get_name().getLexeme();
         str = (m.is_public ? str : ("priv." + str));
-        vector<Token> params;
-        for(auto& arg : m.method->args) params.push_back(arg.name);
-        methodsDbg.insert_or_assign(str, AST::MethodDebugInfo(m.override, m.method->keyword, m.method->name, params));
+        methodsDbg.insert_or_assign(str, AST::MethodDebugInfo(m.override, m.method->keyword, m.method->name, m.method->args));
     }
 
     auto klass = std::make_shared<CFG::ClassDecl>(currentClass->classTy,
@@ -546,12 +515,7 @@ void ASTTransformer::visit(AST::spawn_stmt& stmt){
 void ASTTransformer::visit(AST::block_stmt& stmt) {
     vector<CFG::nodePtr> nodes = {beginScope(stmt.start)};
     for (auto& temp : stmt.statements){
-        vector<CFG::nodePtr> nodesToInsert;
-        try{
-            nodesToInsert = evalASTStmt(temp);
-        }catch(TransformerException e){
-            // To stop unwinding
-        }
+        auto nodesToInsert = tryASTStmt(temp);
         nodes.insert(nodes.end(), nodesToInsert.begin(), nodesToInsert.end());
     }
     nodes.push_back(endScope(stmt.end));
@@ -771,66 +735,47 @@ void ASTTransformer::defineGlobalVar(const string& name, AST::VarDeclDebugInfo d
 }
 
 // Makes sure the compiler is aware that a stack slot is occupied by this local variable
-varPtr ASTTransformer::declareLocalVar(const AST::ast_var& var) {
+varPtr ASTTransformer::declareLocalVar(const Token& name) {
     for(int i = current->locals.size() - 1; i >= 0; i--){
         Local& local = current->locals[i];
-        if (local.depth != -1 && local.depth < current->scopeDepth) {
+        if (local.depth < current->scopeDepth) {
             break;
         }
-        string str = var.name.getLexeme();
-        if (str.compare(local.name) == 0) {
-            error(var.name, "Already a variable with this name in this scope.");
-        }
-    }
-    return addLocal(var);
-}
-void ASTTransformer::defineLocalVar(AST::VarDeclDebugInfo dbgInfo){
-    current->locals.back().depth = current->scopeDepth;
-    current->locals.back().ptr->dbgInfo = dbgInfo;
-}
-varPtr ASTTransformer::addLocal(const AST::ast_var& var){
-    current->locals.emplace_back(var.name.getLexeme(), -1, var.type == AST::ast_var_type::FREEVAR);
-    Local& local = current->locals.back();
-    local.ptr = std::make_shared<CFG::VarDecl>(!local.isUpval ? CFG::VarType::LOCAL : CFG::VarType::FREEVAR);
-    return local.ptr;
-}
-
-int ASTTransformer::resolveLocal(const Token name){
-    // Checks to see if there is a local variable with a provided name, if there is return the index of the stack slot of the var
-    for (int i  = current->locals.size() - 1; i >= 0; i--) {
-        Local& local = current->locals[i];
         string str = name.getLexeme();
         if (str.compare(local.name) == 0) {
-            if (local.depth == -1) {
-                error(name, "Can't read local variable in its own initializer.");
-            }
-            return i;
+            error(name, "Already a variable with this name in this scope.");
         }
     }
-
-    return -1;
+    auto ptr = std::make_shared<CFG::VarDecl>(CFG::VarType::LOCAL);
+    current->locals.emplace_back(name.getLexeme(), current->scopeDepth, ptr);
+    return ptr;
 }
-int ASTTransformer::resolveUpvalue(const Token name){
-    string upvalName = name.getLexeme();
-    for(int i = 0; i < current->freevars.size(); i++){
-        if(upvalName == current->freevars[i].name) return i;
+void ASTTransformer::defineLocalVar(AST::VarDeclDebugInfo dbgInfo){
+    current->locals.back().isDefined = true;
+    current->locals.back().ptr->dbgInfo = dbgInfo;
+}
+
+varPtr ASTTransformer::resolveLocal(CurrentChunkInfo& func, const Token& name){
+    string str = name.getLexeme();
+    for (int i = func.locals.size() - 1; i >= 0; i--) {
+        if (func.locals[i].name != str) continue;
+        if (!func.locals[i].isDefined) error(name, "Can't read local variable in its own initializer.");
+        return func.locals[i].ptr;
     }
-    return -1;
+    for (auto& capture : func.captures) if (capture.name == str) return capture.inner;
+
+    varPtr outer = func.enclosing ? resolveLocal(*func.enclosing, name) : nullptr;
+    if (!outer) return nullptr;
+    auto inner = std::make_shared<CFG::VarDecl>(CFG::VarType::LOCAL);
+    func.captures.emplace_back(str, outer, inner);
+    return inner;
 }
 
 // Order of checking:
-// locals->freevars->implicit object fields->globals->natives
+// locals->captures->implicit object fields->globals->natives
 CFG::exprPtr ASTTransformer::readVar(const Token name){
     auto dbg = AST::VarReadDebugInfo(name);
-    int argIndex = resolveLocal(name);
-    if (argIndex != -1) {
-        varPtr valPtr = current->locals[argIndex].ptr;
-        return std::make_shared<CFG::VarRead>(valPtr, dbg);
-    }
-    else if ((argIndex = resolveUpvalue(name)) != -1) {
-        varPtr upvalPtr = current->freevars[argIndex].ptr;
-        return std::make_shared<CFG::VarRead>(upvalPtr, dbg);
-    }
+    if (auto var = resolveLocal(*current, name)) return std::make_shared<CFG::VarRead>(var, dbg);
     std::shared_ptr<CFG::InstGet> implicitClassField = resolveClassFieldRead(name);
     if(implicitClassField){
         if(current->type == FuncType::TYPE_FUNC){
@@ -851,17 +796,8 @@ CFG::exprPtr ASTTransformer::readVar(const Token name){
 }
 
 CFG::exprPtr ASTTransformer::storeToVar(const Token name, const Token op, CFG::exprPtr toStore){
-    int argIndex = resolveLocal(name);
     auto dbg = AST::VarStoreDebugInfo(name, op);
-
-    if (argIndex != -1) {
-        varPtr valPtr = current->locals[argIndex].ptr;
-        return std::make_shared<CFG::VarStore>(valPtr, toStore, dbg);
-    }
-    else if ((argIndex = resolveUpvalue(name)) != -1) {
-        varPtr upvalPtr = current->freevars[argIndex].ptr;
-        return std::make_shared<CFG::VarStore>(upvalPtr, toStore, dbg);
-    }
+    if (auto var = resolveLocal(*current, name)) return std::make_shared<CFG::VarStore>(var, toStore, dbg);
 
     std::shared_ptr<CFG::InstSet> implicitClassField = resolveClassFieldStore(name, toStore, op);
     if(implicitClassField){
@@ -942,10 +878,10 @@ std::shared_ptr<CFG::Function> ASTTransformer::endFuncDecl(Token endLoc){
     }
     return func;
 }
-void ASTTransformer::declareFuncArgs(vector<AST::ast_var>& args){
-    for (AST::ast_var& var : args) {
-        current->func->args.push_back(declareLocalVar(var));
-        defineLocalVar(AST::VarDeclDebugInfo(Token(), var.name));
+void ASTTransformer::declareFuncArgs(vector<Token>& args){
+    for (Token& arg : args) {
+        current->func->args.push_back(declareLocalVar(arg));
+        defineLocalVar(AST::VarDeclDebugInfo(Token(), arg));
     }
 }
 void ASTTransformer::createNewFunc(const string name, const int arity, const FuncType fnKind){
@@ -971,9 +907,7 @@ CFG::ClassMethod ASTTransformer::createMethod(AST::func_decl& _method, const Tok
     // Insert the scope edge to the start of the functions
     current->func->block.stmts.insert(current->func->block.stmts.begin(), scopeEdge);
     auto func = endFuncDecl(_method.body->end);
-    vector<Token> params;
-    for (auto& arg : _method.args) params.push_back(arg.name);
-    return CFG::ClassMethod(func, AST::MethodDebugInfo(overrideTok, _method.keyword, _method.name, params));
+    return CFG::ClassMethod(func, AST::MethodDebugInfo(overrideTok, _method.keyword, _method.name, _method.args));
 }
 std::shared_ptr<CFG::InvokeExpr> ASTTransformer::tryConvertToInvoke(CFG::exprPtr callee, vector<CFG::exprPtr>& args,
                                                                     const Token paren1, const Token paren2){
@@ -1154,12 +1088,7 @@ string ASTTransformer::computeFullSymbol(const string& symbol, const AST::ast_mo
 CFG::Block ASTTransformer::parseStmtsToBlock(std::span<const AST::ast_node_ptr> stmts){
     CFG::Block block;
     for (auto& stmt : stmts){
-        vector<CFG::nodePtr> stmtVec;
-        try {
-            stmtVec = evalASTStmt(stmt);
-        }catch(TransformerException e){
-            // Nothing
-        }
+        vector<CFG::nodePtr> stmtVec = tryASTStmt(stmt);
         // Dead code elimination
         // If a terminator instruction is detected in this block, don't eval anything below it
         vector<CFG::nodePtr> scopeEdges;
@@ -1197,6 +1126,22 @@ CFG::exprPtr ASTTransformer::evalASTExpr(const AST::ast_node_ptr& node){
     // Sanity check
     returnedExpr = nullptr;
     return tmp;
+}
+vector<CFG::nodePtr> ASTTransformer::tryASTStmt(const AST::ast_node_ptr& node){
+    CurrentChunkInfo* func = current;
+    int depth = current->scopeDepth;
+    try {
+        return evalASTStmt(node);
+    }catch(TransformerException&){
+        // Leave the functions and scopes that the error was in
+        while (current != func) delete std::exchange(current, current->enclosing);
+        current->scopeDepth = depth;
+        std::erase_if(current->locals, [&](Local& local) { return local.depth > depth; });
+        // Using a variable whose initializer has an error isn't another error
+        if (!current->locals.empty()) current->locals.back().isDefined = true;
+        nodesToReturn.clear();
+        return {};
+    }
 }
 vector<CFG::nodePtr> ASTTransformer::evalASTStmt(const AST::ast_node_ptr& node){
     node->accept(*this);

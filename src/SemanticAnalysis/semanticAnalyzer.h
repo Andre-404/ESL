@@ -257,7 +257,7 @@ namespace SemanticAnalysis {
         void namedVar(Token name, bool canAssign);
 
         // Locals
-        void declareLocalVar(AST::ast_var &name, bool isParam);
+        void declareLocalVar(const Token& name, bool isParam);
 
         void defineLocalVar();
 
@@ -265,7 +265,7 @@ namespace SemanticAnalysis {
 
         void defineGlobalVar(uInt16 name, Token token);
 
-        void addLocal(AST::ast_var name, bool isParam);
+        void addLocal(const Token& name, bool isParam);
 
         int resolveLocal(Token name);
 

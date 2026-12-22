@@ -6,7 +6,6 @@
 #include "Runtime/JIT/JIT.h"
 #include "llvm/Support/TargetSelect.h"
 #include "SemanticAnalysis/semanticAnalyzer.h"
-#include "Codegen/Passes/AST/closureConverter.h"
 #include "Codegen/Passes/AST/ASTToTypedAST.h"
 #include "Codegen/Passes/AST/ast-verifier.h"
 #include "Codegen/Passes/CFG/TypeInference.h"
@@ -63,7 +62,7 @@ int main(int argc, char* argv[]) {
     handler.displayWarnings();
 
     passes::typedASTParser::ASTTransformer transformer(ASTmodules, handler);
-    auto res = transformer.run(AST::find_free_vars(ASTmodules));
+    auto res = transformer.run();
     if(handler.hasErrors()){
         handler.displayErrors();
         exit(64);

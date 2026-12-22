@@ -157,12 +157,6 @@ namespace AST {
     };
     using ast_module_ptr = unique_ptr<ast_module>;
 
-    enum class ast_var_type { LOCAL, FREEVAR, GLOBAL, NONE };
-    struct ast_var {
-        Token name;
-        ast_var_type type = ast_var_type::NONE;
-    };
-
     // b, or a::b where a is the alias of an imported module
     struct qualified_name {
         std::optional<Token> module;
@@ -336,11 +330,11 @@ namespace AST {
     };
 
     struct func_literal : node_base<func_literal, ast_type::FUNC_LITERAL> {
-        vector<ast_var> args;
+        vector<Token> args;
         unique_ptr<block_stmt> body;
         Token keyword;
 
-        func_literal(vector<ast_var> args, unique_ptr<block_stmt> body, Token keyword)
+        func_literal(vector<Token> args, unique_ptr<block_stmt> body, Token keyword)
             : args(std::move(args)), body(std::move(body)), keyword(std::move(keyword)) {}
     };
 
@@ -372,11 +366,11 @@ namespace AST {
         ast_node_ptr value;
         Token op;
         Token keyword;
-        ast_var var;
+        Token name;
 
         var_decl(Token name, ast_node_ptr value, Token keyword, Token op)
-            : value(std::move(value)), op(std::move(op)), keyword(std::move(keyword)), var { std::move(name) } {}
-        Token get_name() override { return var.name; }
+            : value(std::move(value)), op(std::move(op)), keyword(std::move(keyword)), name(std::move(name)) {}
+        Token get_name() override { return name; }
     };
 
     struct if_stmt : node_base<if_stmt, ast_type::IF> {
@@ -438,12 +432,12 @@ namespace AST {
     };
 
     struct func_decl : node_base<func_decl, ast_type::FUNC, ast_decl> {
-        vector<ast_var> args;
+        vector<Token> args;
         unique_ptr<block_stmt> body;
         Token name;
         Token keyword;
 
-        func_decl(Token name, vector<ast_var> args, unique_ptr<block_stmt> body, Token keyword)
+        func_decl(Token name, vector<Token> args, unique_ptr<block_stmt> body, Token keyword)
             : args(std::move(args)), body(std::move(body)), name(std::move(name)), keyword(std::move(keyword)) {}
         Token get_name() override { return name; }
     };

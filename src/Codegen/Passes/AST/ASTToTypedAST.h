@@ -1,7 +1,6 @@
 #pragma once
 #include "../../../AST/ASTDefs.h"
 #include "../../../TypedAST/TypedASTDefs.h"
-#include "closureConverter.h"
 #include "../../../Includes/unorderedDense.h"
 #include "../computeClassHierarchy.h"
 #include <span>
@@ -25,27 +24,18 @@ namespace typedASTParser{
         string name;
         int depth;
         varPtr ptr; // Value that this local holds, in IR pointer to an alloca
-        // Whether this local variable has been captured as an upvalue and should be accessed through ObjFreevar
-        bool isUpval;
-
-        Local(const string _name, int _depth, bool _isUpval) : name(_name), depth(_depth), isUpval(_isUpval) {}
-        Local(){
-            name = "";
-            depth = -1;
-            ptr = nullptr;
-            isUpval = false;
-        }
+        // False while its initializer is transformed
+        bool isDefined = false;
     };
 
-    // Represents a freevar held in ObjClosure, at function entry all freevars are loaded from an object to the stack
-    // "ptr" represents the value loaded to the stack
-    struct Upvalue {
-        string name = "";
-        varPtr ptr = nullptr;
-
-        Upvalue(string _name, std::shared_ptr<CFG::VarDecl> _val) : name(_name), ptr(_val) {}
+    // A variable that a closure copies from the enclosing function when it's created
+    struct Capture {
+        string name;
+        // In the enclosing function
+        varPtr outer;
+        // In the closure, loaded to the stack at function entry
+        varPtr inner;
     };
-
 
     // Information about the parserCurrent code chunk we're compiling, contains a reference to the enclosing code chunk which created this one
     struct CurrentChunkInfo {
@@ -53,15 +43,12 @@ namespace typedASTParser{
         CurrentChunkInfo* enclosing;
         std::shared_ptr<CFG::Function> func;
         FuncType type;
-        // First ptr is pointer to the VarDecl from an outer function to store to the closure,
-        // second is to the VarDecl used inside this function
-        vector<std::pair<std::shared_ptr<CFG::VarDecl>, std::shared_ptr<CFG::VarDecl>>> freevarPtrs;
 
         int line;
-        int scopeDepth;
+        int scopeDepth = 0;
         // Stack can grow an arbitrary amount
         vector<Local> locals;
-        vector<Upvalue> freevars;
+        vector<Capture> captures;
     private:
         vector<CFG::nodePtr> stmt_antecedents;
         vector<CFG::nodePtr> break_antecedents;
@@ -173,7 +160,7 @@ namespace typedASTParser{
 
         ASTTransformer(vector<AST::ast_module_ptr> &_units, errorHandler::ErrorHandler& errHandler);
         std::pair<std::shared_ptr<CFG::Function>, vector<File*>>
-        run(AST::free_var_map freevarMap);
+        run();
 
         ankerl::unordered_dense::map<string, std::pair<int, int>> getClassHierarchy();
         ankerl::unordered_dense::map<string, types::tyPtr>& getNativeFuncTypes();
@@ -223,7 +210,6 @@ namespace typedASTParser{
         vector<AST::ast_module_ptr>& units;
         const AST::ast_module* curUnit;
 
-        AST::free_var_map freevarMap;
         ankerl::unordered_dense::map<string, Globalvar> globals;
 
         unordered_map<string, std::shared_ptr<ClassChunkInfo>> globalClasses;
@@ -246,13 +232,11 @@ namespace typedASTParser{
         varPtr declareGlobalVar(const string& name, CFG::VarType type);
         void defineGlobalVar(const string& name, AST::VarDeclDebugInfo dbgInfo);
 
-        varPtr declareLocalVar(const AST::ast_var& name);
+        varPtr declareLocalVar(const Token& name);
         void defineLocalVar(AST::VarDeclDebugInfo dbgInfo);
 
-        varPtr addLocal(const AST::ast_var& name);
-        int resolveLocal(const Token name);
-
-        int resolveUpvalue(const Token name);
+        // Local of func, or one of an enclosing function that func then captures. Null if there is none
+        varPtr resolveLocal(CurrentChunkInfo& func, const Token& name);
 
         CFG::exprPtr readVar(const Token name);
         CFG::exprPtr storeToVar(const Token name, const Token op, CFG::exprPtr toStore);
@@ -261,7 +245,7 @@ namespace typedASTParser{
         std::shared_ptr<CFG::ScopeEdge> endScope(Token location);
         // Functions
         std::shared_ptr<CFG::Function> endFuncDecl(Token endLoc);
-        void declareFuncArgs(vector<AST::ast_var>& args);
+        void declareFuncArgs(vector<Token>& args);
         void createNewFunc(const string name, const int arity, const FuncType fnKind);
 
         // Classes and methods
@@ -293,6 +277,8 @@ namespace typedASTParser{
         CFG::Block parseStmtToBlock(const AST::ast_node_ptr& stmt);
         CFG::exprPtr evalASTExpr(const AST::ast_node_ptr& node);
         vector<CFG::nodePtr> evalASTStmt(const AST::ast_node_ptr& node);
+        // An error in node only drops node, the statements after it are still checked
+        vector<CFG::nodePtr> tryASTStmt(const AST::ast_node_ptr& node);
         void createNativeFn(string name, int arity, types::tyPtr retTy);
         void declareNativeFunctions();
         #pragma endregion

@@ -279,8 +279,8 @@ void SemanticAnalyzer::visit(AST::func_literal& expr) {
     beginScope();
     //we define the args as locals, when the function is called, the args will be sitting on the stack in order
     //we just assign those positions to each arg
-    for (AST::ast_var& var : expr.args) {
-        declareLocalVar(var, true);
+    for (Token& arg : expr.args) {
+        declareLocalVar(arg, true);
         defineLocalVar();
     }
     for (auto& stmt : expr.body->statements){
@@ -302,12 +302,12 @@ void SemanticAnalyzer::visit(AST::macro_expr& expr) {
 void SemanticAnalyzer::visit(AST::var_decl& decl) {
     uint16_t global;
     if(current->scopeDepth == 0){
-        global = declareGlobalVar(decl.var.name);
-    }else declareLocalVar(decl.var, false);
+        global = declareGlobalVar(decl.name);
+    }else declareLocalVar(decl.name, false);
     // Compile the right side of the declaration, if there is no right side, the variable is initialized as nil
     if (decl.value != nullptr) decl.value->accept(*this);
     if(current->scopeDepth == 0){
-        defineGlobalVar(global, decl.var.name);
+        defineGlobalVar(global, decl.name);
     }else defineLocalVar();
 }
 
@@ -322,8 +322,8 @@ void SemanticAnalyzer::visit(AST::func_decl& decl) {
     beginScope();
     //we define the args as locals, when the function is called, the args will be sitting on the stack in order
     //we just assign those positions to each arg
-    for (AST::ast_var& var : decl.args) {
-        declareLocalVar(var, true);
+    for (Token& arg : decl.args) {
+        declareLocalVar(arg, true);
         defineLocalVar();
     }
     for (auto& stmt : decl.body->statements){
@@ -518,31 +518,31 @@ uint16_t SemanticAnalyzer::declareGlobalVar(Token name) {
     return 0;
 }
 
-void SemanticAnalyzer::declareLocalVar(AST::ast_var& var, bool isParam) {
+void SemanticAnalyzer::declareLocalVar(const Token& name, bool isParam) {
     for (int i = current->localCount - 1; i >= 0; i--) {
         Local* local = &current->locals[i];
         if (local->depth != -1 && local->depth < current->scopeDepth) {
             break;
         }
-        string str = var.name.getLexeme();
+        string str = name.getLexeme();
         if (str.compare(local->name) == 0) {
-            error(var.name, "Already a variable with this name in this scope.");
+            error(name, "Already a variable with this name in this scope.");
         }
     }
-    addLocal(var, isParam);
+    addLocal(name, isParam);
 }
 
-void SemanticAnalyzer::addLocal(AST::ast_var var, bool isParam) {
+void SemanticAnalyzer::addLocal(const Token& name, bool isParam) {
     if (current->localCount == LOCAL_MAX) {
-        error(var.name, "Too many local variables in function.");
+        error(name, "Too many local variables in function.");
         return;
     }
     Local* local = &current->locals[current->localCount++];
-    local->name = var.name.getLexeme();
+    local->name = name.getLexeme();
     local->depth = -1;
     local->isLocalUpvalue = false;
     local->isFunctionParameter = isParam;
-    createSemanticToken(var.name, isParam ? "parameter" : "variable", {"declaration", "local"});
+    createSemanticToken(name, isParam ? "parameter" : "variable", {"declaration", "local"});
 }
 
 void SemanticAnalyzer::beginScope() {
@@ -609,8 +609,8 @@ void SemanticAnalyzer::method(AST::func_decl& _method, Token className) {
     current = new CurrentChunkInfo(current, type);
     beginScope();
     // Args defined as local in order they were passed to the function
-    for (AST::ast_var& var : _method.args) {
-        declareLocalVar(var, true);
+    for (Token& arg : _method.args) {
+        declareLocalVar(arg, true);
         defineLocalVar();
     }
     for (auto& stmt : _method.body->statements){

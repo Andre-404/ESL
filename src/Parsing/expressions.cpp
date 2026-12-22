@@ -167,7 +167,7 @@ ast_node_ptr parser::parse_struct(const Token& brace) {
 
 ast_node_ptr parser::parse_func_literal(const Token& keyword) {
     consume(LEFT_PAREN, "Expect '(' for arguments.");
-    vector<ast_var> params = parse_params();
+    vector<Token> params = parse_params();
     return make_unique<func_literal>(std::move(params), parse_func_body(), keyword);
 }
 

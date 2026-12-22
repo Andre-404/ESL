@@ -81,8 +81,7 @@ llvm::orc::ThreadSafeModule Compiler::compile(std::shared_ptr<CFG::Function> _co
 llvm::Value* Compiler::visitVarDecl(CFG::VarDecl* decl) {
     debugEmitter.emitNewLocation(builder, decl->dbgInfo.varName);
     switch(decl->varType){
-        case CFG::VarType::LOCAL:
-        case CFG::VarType::FREEVAR: {
+        case CFG::VarType::LOCAL: {
             // Alloca at the beginning of the function to make use of mem2reg pass
             pastAllocas([this, decl](auto& tb) {
                 auto tmp = tb.CreateAlloca(_tyhelp.getESLValType(), nullptr, decl->dbgInfo.varName.getLexeme());
@@ -1527,8 +1526,7 @@ llvm::Function* Compiler::safeGetFunc(const string& name){
 
 llvm::Value* Compiler::codegenVarRead(std::shared_ptr<CFG::VarDecl> varPtr){
     switch(varPtr->varType){
-        case CFG::VarType::LOCAL:
-        case CFG::VarType::FREEVAR: {
+        case CFG::VarType::LOCAL: {
             return builder.CreateLoad(_tyhelp.getESLValType(), variables.at(varPtr->uuid), "load.local");
         }
         // A root: the collector reads and rewrites it and other threads store to it

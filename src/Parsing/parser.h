@@ -57,7 +57,7 @@ namespace AST {
         unique_ptr<var_decl> parse_var(const Token& keyword);
         unique_ptr<func_decl> parse_func(const Token& keyword);
         unique_ptr<class_decl> parse_class(const Token& keyword);
-        vector<ast_var> parse_params();
+        vector<Token> parse_params();
         unique_ptr<block_stmt> parse_func_body();
         unique_ptr<block_stmt> parse_block(const Token& brace);
         // Parses statements up to a token with one of the types, syncs after errors

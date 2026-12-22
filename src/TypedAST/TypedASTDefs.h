@@ -190,7 +190,6 @@ namespace CFG{
 
     enum class VarType{
         LOCAL,
-        FREEVAR,
         GLOBAL,
         // To optimize calling functions/instantiating classes
         GLOBAL_FUNC
