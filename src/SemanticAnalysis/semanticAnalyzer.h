@@ -3,7 +3,8 @@
 #include <span>
 #include "../common.h"
 #include "../AST/ASTDefs.h"
-#include "../Parsing/parser.h"
+#include "../Includes/fmt/format.h"
+#include "../Parsing/macros.h"
 
 
 namespace SemanticAnalysis {
@@ -52,28 +53,12 @@ namespace SemanticAnalysis {
         CurrentChunkInfo(CurrentChunkInfo *_enclosing, FuncType _type);
     };
 
-    enum class GlobalvarType {
-        VARIABLE,
-        FUNCTION,
-        CLASS
-    };
-
     struct GlobalVar {
         Token name;
-        GlobalvarType type;
+        AST::ast_type type;
         //If type is CLASS ptr points to the class(used for inheritance)
-        std::shared_ptr<ClassChunkInfo> ptr;
-        bool isDefined;
-        GlobalVar(Token _name, AST::ASTDeclType _type) {
-            name = _name;
-            switch(_type){
-                case AST::ASTDeclType::VAR: type = GlobalvarType::VARIABLE; break;
-                case AST::ASTDeclType::FUNCTION: type = GlobalvarType::FUNCTION; break;
-                case AST::ASTDeclType::CLASS: type = GlobalvarType::CLASS; break;
-            }
-            ptr = nullptr;
-            isDefined = false;
-        }
+        std::shared_ptr<ClassChunkInfo> ptr = nullptr;
+        bool isDefined = false;
     };
 
     struct SemanticAnalyzerException {
@@ -180,83 +165,81 @@ namespace SemanticAnalysis {
     };
 
     // Generates diagnostics for entire project and semantic tokens on a file basis
-    class SemanticAnalyzer : public AST::Visitor {
+    class SemanticAnalyzer : public AST::visitor {
     public:
 
         CurrentChunkInfo *current;
 
         SemanticAnalyzer();
 
-        string highlight(vector<AST::ASTModule> &units, AST::ASTModule* unitToHighlight, unordered_map<string, std::unique_ptr<AST::Macro>>& macros);
+        string highlight(vector<AST::ast_module_ptr> &units, AST::ast_module* unitToHighlight, const AST::macro_table& macros);
 
-        string generateDiagnostics(vector<AST::ASTModule> &units);
+        string generateDiagnostics(vector<AST::ast_module_ptr> &units);
 
         #pragma region Visitor pattern
 
-        void visitAssignmentExpr(AST::AssignmentExpr *expr) override;
+        void visit(AST::assignment_expr& expr) override;
 
-        void visitSetExpr(AST::SetExpr *expr) override;
+        void visit(AST::set_field_expr& expr) override;
+        void visit(AST::set_index_expr& expr) override;
 
-        void visitConditionalExpr(AST::ConditionalExpr *expr) override;
+        void visit(AST::conditional_expr& expr) override;
 
-        void visitBinaryExpr(AST::BinaryExpr *expr) override;
+        void visit(AST::binary_expr& expr) override;
+        void visit(AST::instanceof_expr& expr) override;
 
-        void visitUnaryExpr(AST::UnaryExpr *expr) override;
+        void visit(AST::unary_expr& expr) override;
 
-        void visitCallExpr(AST::CallExpr *expr) override;
+        void visit(AST::call_expr& expr) override;
 
-        void visitNewExpr(AST::NewExpr *expr) override;
+        void visit(AST::new_expr& expr) override;
 
-        void visitFieldAccessExpr(AST::FieldAccessExpr *expr) override;
+        void visit(AST::field_access_expr& expr) override;
+        void visit(AST::index_expr& expr) override;
 
-        void visitArrayLiteralExpr(AST::ArrayLiteralExpr *expr) override;
+        void visit(AST::array_literal_expr& expr) override;
 
-        void visitStructLiteralExpr(AST::StructLiteral *expr) override;
+        void visit(AST::struct_literal& expr) override;
 
-        void visitLiteralExpr(AST::LiteralExpr *expr) override;
+        void visit(AST::literal_expr& expr) override;
+        void visit(AST::name_expr& expr) override;
 
-        void visitFuncLiteral(AST::FuncLiteral *expr) override;
+        void visit(AST::func_literal& expr) override;
 
-        void visitModuleAccessExpr(AST::ModuleAccessExpr *expr) override;
 
-        void visitMacroExpr(AST::MacroExpr *expr) override;
+        void visit(AST::macro_expr& expr) override;
 
-        void visitVarDecl(AST::VarDecl *decl) override;
+        void visit(AST::var_decl& decl) override;
 
-        void visitFuncDecl(AST::FuncDecl *decl) override;
+        void visit(AST::func_decl& decl) override;
 
-        void visitClassDecl(AST::ClassDecl *decl) override;
+        void visit(AST::class_decl& decl) override;
 
-        void visitExprStmt(AST::ExprStmt *stmt) override;
+        void visit(AST::expr_stmt& stmt) override;
 
-        void visitSpawnStmt(AST::SpawnStmt* stmt) override;
+        void visit(AST::spawn_stmt& stmt) override;
 
-        void visitBlockStmt(AST::BlockStmt *stmt) override;
+        void visit(AST::block_stmt& stmt) override;
 
-        void visitIfStmt(AST::IfStmt *stmt) override;
+        void visit(AST::if_stmt& stmt) override;
 
-        void visitWhileStmt(AST::WhileStmt *stmt) override;
+        void visit(AST::while_stmt& stmt) override;
 
-        void visitForStmt(AST::ForStmt *stmt) override;
+        void visit(AST::for_stmt& stmt) override;
 
-        void visitBreakStmt(AST::BreakStmt *stmt) override;
+        void visit(AST::jump_stmt& stmt) override;
 
-        void visitContinueStmt(AST::ContinueStmt *stmt) override;
+        void visit(AST::switch_stmt& stmt) override;
 
-        void visitSwitchStmt(AST::SwitchStmt *stmt) override;
+        void visit(AST::case_stmt& _case) override;
 
-        void visitCaseStmt(AST::CaseStmt *_case) override;
-
-        void visitAdvanceStmt(AST::AdvanceStmt *stmt) override;
-
-        void visitReturnStmt(AST::ReturnStmt *stmt) override;
+        void visit(AST::return_stmt& stmt) override;
 
         #pragma endregion
     private:
-        AST::ASTModule *curUnit;
-        int curUnitIndex;
+        AST::ast_module *curUnit;
         int curGlobalIndex;
-        std::span<AST::ASTModule> units;
+        std::span<AST::ast_module_ptr> units;
 
         vector<GlobalVar> globals;
         std::shared_ptr<ClassChunkInfo> currentClass;
@@ -274,7 +257,7 @@ namespace SemanticAnalysis {
         void namedVar(Token name, bool canAssign);
 
         // Locals
-        void declareLocalVar(AST::ASTVar &name, bool isParam);
+        void declareLocalVar(AST::ast_var &name, bool isParam);
 
         void defineLocalVar();
 
@@ -282,7 +265,7 @@ namespace SemanticAnalysis {
 
         void defineGlobalVar(uInt16 name, Token token);
 
-        void addLocal(AST::ASTVar name, bool isParam);
+        void addLocal(AST::ast_var name, bool isParam);
 
         int resolveLocal(Token name);
 
@@ -297,22 +280,22 @@ namespace SemanticAnalysis {
         void endScope();
 
         // Classes and methods
-        void method(AST::FuncDecl *_method, Token className);
+        void method(AST::func_decl& _method, Token className);
 
-        bool invoke(AST::CallExpr *expr);
+        bool invoke(AST::call_expr& expr);
 
         string resolveClassField(Token name, bool canAssign);
 
         void resolveSuperClassField(Token name);
 
-        std::shared_ptr<ClassChunkInfo> getClassFromExpr(AST::ASTNodePtr expr);
+        std::shared_ptr<ClassChunkInfo> getClass(const AST::qualified_name& name);
 
         // Resolve public/private fields when this.object_field in encountered
-        bool resolveThis(AST::FieldAccessExpr *expr);
+        bool resolveThis(AST::field_access_expr& expr);
 
-        bool resolveThis(AST::SetExpr *expr);
+        bool resolveThis(AST::set_field_expr& expr);
 
-        bool resolveImplicitObjectField(AST::CallExpr *expr);
+        bool resolveImplicitObjectField(AST::call_expr& expr);
 
         SemanticAnalyzerException error(Token token, const string &msg) noexcept(false);
 
@@ -323,7 +306,7 @@ namespace SemanticAnalysis {
         int resolveGlobal(Token token, bool canAssign);
 
         // Index in globals of 'symbol' if the module exports it, -1 if it doesn't
-        int resolveExport(int module, Token symbol);
+        int resolveExport(const AST::ast_module& module, Token symbol);
 
         // Given a token for module alias and a token for variable name, returns correct symbol to use
         uInt resolveModuleVariable(Token moduleAlias, Token variable);

@@ -1,705 +1,491 @@
 #pragma once
 #include "../moduleDefs.h"
 #include <memory>
+#include <optional>
+#include <utility>
 
 namespace AST {
-	using std::shared_ptr;
+    using std::unique_ptr;
 
-	enum class ASTType {
-		ASSIGNMENT,
-		SET,
-		CONDITIONAL,
-		BINARY,
-		UNARY,
-		ARRAY_LITERAL,
-		CALL,
+    enum class ast_type {
+        ASSIGNMENT,
+        SET_FIELD,
+        SET_INDEX,
+        CONDITIONAL,
+        BINARY,
+        INSTANCEOF,
+        UNARY,
+        ARRAY_LITERAL,
+        CALL,
         NEW,
-		FIELD_ACCESS,
-		STRUCT,
-		LITERAL,
-		FUNC_LITERAL,
-		MODULE_ACCESS,
+        FIELD_ACCESS,
+        INDEX,
+        STRUCT,
+        LITERAL,
+        NAME,
+        FUNC_LITERAL,
         MACRO,
 
-		VAR,
-		FUNC,
-		CLASS,
+        VAR,
+        FUNC,
+        CLASS,
 
         SPAWN,
 
-		EXPR_STMT,
-		BLOCK,
-		IF,
-		WHILE,
-		FOR,
-		BREAK,
-		CONTINUE,
-		SWITCH,
-		CASE,
-		ADVANCE,
-		RETURN
-	};
-	class AssignmentExpr;
-	class SetExpr;
-	class ConditionalExpr;
-	class BinaryExpr;
-	class UnaryExpr;
-	class ArrayLiteralExpr;
-	class CallExpr;
-    class NewExpr;
-	class FieldAccessExpr;
-	class StructLiteral;
-	class LiteralExpr;
-	class FuncLiteral;
-	class ModuleAccessExpr;
-    class MacroExpr;
-
-	class VarDecl;
-	class FuncDecl;
-	class ClassDecl;
-
-    class SpawnStmt;
-	class ExprStmt;
-	class BlockStmt;
-	class IfStmt;
-	class WhileStmt;
-	class ForStmt;
-	class BreakStmt;
-	class ContinueStmt;
-	class SwitchStmt;
-	class CaseStmt;
-	class AdvanceStmt;
-	class ReturnStmt;
-
-	//visitor pattern
-	class Visitor {
-	public:
-		virtual void visitAssignmentExpr(AssignmentExpr* expr) = 0;
-		virtual void visitSetExpr(SetExpr* expr) = 0;
-		virtual void visitConditionalExpr(ConditionalExpr* expr) = 0;
-		virtual void visitBinaryExpr(BinaryExpr* expr) = 0;
-		virtual void visitUnaryExpr(UnaryExpr* expr) = 0;
-		virtual void visitCallExpr(CallExpr* expr) = 0;
-        virtual void visitNewExpr(NewExpr* expr) = 0;
-		virtual void visitFieldAccessExpr(FieldAccessExpr* expr) = 0;
-		virtual void visitArrayLiteralExpr(ArrayLiteralExpr* expr) = 0;
-		virtual void visitStructLiteralExpr(StructLiteral* expr) = 0;
-		virtual void visitLiteralExpr(LiteralExpr* expr) = 0;
-		virtual void visitFuncLiteral(FuncLiteral* expr) = 0;
-		virtual void visitModuleAccessExpr(ModuleAccessExpr* expr) = 0;
-        virtual void visitMacroExpr(MacroExpr* expr) = 0;
-
-		virtual void visitVarDecl(VarDecl* decl) = 0;
-		virtual void visitFuncDecl(FuncDecl* decl) = 0;
-		virtual void visitClassDecl(ClassDecl* decl) = 0;
-
-        virtual void visitSpawnStmt(SpawnStmt* stmt) = 0;
-		virtual void visitExprStmt(ExprStmt* stmt) = 0;
-		virtual void visitBlockStmt(BlockStmt* stmt) = 0;
-		virtual void visitIfStmt(IfStmt* stmt) = 0;
-		virtual void visitWhileStmt(WhileStmt* stmt) = 0;
-		virtual void visitForStmt(ForStmt* stmt) = 0;
-		virtual void visitBreakStmt(BreakStmt* stmt) = 0;
-		virtual void visitContinueStmt(ContinueStmt* stmt) = 0;
-		virtual void visitSwitchStmt(SwitchStmt* stmt) = 0;
-		virtual void visitCaseStmt(CaseStmt* _case) = 0;
-		virtual void visitAdvanceStmt(AdvanceStmt* stmt) = 0;
-		virtual void visitReturnStmt(ReturnStmt* stmt) = 0;
-	};
-
-	class ASTNode {
-	public:
-		ASTType type;
-
-		virtual ~ASTNode() {};
-		virtual void accept(Visitor* vis) = 0;
-	};
-	using ASTNodePtr = shared_ptr<ASTNode>;
-
-    enum class ASTDeclType{
-        VAR,
-        FUNCTION,
-        CLASS
+        EXPR_STMT,
+        BLOCK,
+        IF,
+        WHILE,
+        FOR,
+        JUMP,
+        SWITCH,
+        CASE,
+        RETURN
     };
 
-	class ASTDecl : public ASTNode {
-	public:
-		virtual Token getName() = 0;
-        virtual ASTDeclType getType() = 0;
-	};
+    struct assignment_expr;
+    struct set_field_expr;
+    struct set_index_expr;
+    struct conditional_expr;
+    struct binary_expr;
+    struct instanceof_expr;
+    struct unary_expr;
+    struct array_literal_expr;
+    struct call_expr;
+    struct new_expr;
+    struct field_access_expr;
+    struct index_expr;
+    struct struct_literal;
+    struct literal_expr;
+    struct name_expr;
+    struct func_literal;
+    struct macro_expr;
 
-    struct ASTModule{
+    struct var_decl;
+    struct func_decl;
+    struct class_decl;
+
+    struct spawn_stmt;
+    struct expr_stmt;
+    struct block_stmt;
+    struct if_stmt;
+    struct while_stmt;
+    struct for_stmt;
+    struct jump_stmt;
+    struct switch_stmt;
+    struct case_stmt;
+    struct return_stmt;
+
+    class visitor {
+    public:
+        virtual void visit(assignment_expr& expr) = 0;
+        virtual void visit(set_field_expr& expr) = 0;
+        virtual void visit(set_index_expr& expr) = 0;
+        virtual void visit(conditional_expr& expr) = 0;
+        virtual void visit(binary_expr& expr) = 0;
+        virtual void visit(instanceof_expr& expr) = 0;
+        virtual void visit(unary_expr& expr) = 0;
+        virtual void visit(call_expr& expr) = 0;
+        virtual void visit(new_expr& expr) = 0;
+        virtual void visit(field_access_expr& expr) = 0;
+        virtual void visit(index_expr& expr) = 0;
+        virtual void visit(array_literal_expr& expr) = 0;
+        virtual void visit(struct_literal& expr) = 0;
+        virtual void visit(literal_expr& expr) = 0;
+        virtual void visit(name_expr& expr) = 0;
+        virtual void visit(func_literal& expr) = 0;
+        virtual void visit(macro_expr& expr) = 0;
+
+        virtual void visit(var_decl& decl) = 0;
+        virtual void visit(func_decl& decl) = 0;
+        virtual void visit(class_decl& decl) = 0;
+
+        virtual void visit(spawn_stmt& stmt) = 0;
+        virtual void visit(expr_stmt& stmt) = 0;
+        virtual void visit(block_stmt& stmt) = 0;
+        virtual void visit(if_stmt& stmt) = 0;
+        virtual void visit(while_stmt& stmt) = 0;
+        virtual void visit(for_stmt& stmt) = 0;
+        virtual void visit(jump_stmt& stmt) = 0;
+        virtual void visit(switch_stmt& stmt) = 0;
+        virtual void visit(case_stmt& _case) = 0;
+        virtual void visit(return_stmt& stmt) = 0;
+    };
+
+    struct ast_node {
+        const ast_type type;
+
+        explicit ast_node(ast_type type) : type(type) {}
+        virtual ~ast_node() = default;
+        virtual void accept(visitor& vis) = 0;
+    };
+    using ast_node_ptr = unique_ptr<ast_node>;
+
+    struct ast_decl : ast_node {
+        using ast_node::ast_node;
+        virtual Token get_name() = 0;
+    };
+
+    // Base of every node: Node is the node itself, Type its tag
+    template<typename Node, ast_type Type, typename Base = ast_node>
+    struct node_base : Base {
+        static constexpr ast_type kind = Type;
+
+        node_base() : Base(Type) {}
+        void accept(visitor& vis) override { vis.visit(static_cast<Node&>(*this)); }
+    };
+
+    // The node as a Node, null if it's some other node
+    template<typename Node>
+    Node* as(const ast_node_ptr& node) {
+        return node->type == Node::kind ? static_cast<Node*>(node.get()) : nullptr;
+    }
+
+    struct ast_module {
         File* file;
         // Dotted module name, e.g. util.strings
         string name;
-        // `import a.b [as c]`: c, or b without 'as', to the module's index
-        unordered_map<string, int> aliases;
-        // `from a.b import f, g` or `*`: each name to the index of the module that exports it
-        unordered_map<string, int> importedNames;
+        // `import a.b [as c]`: c, or b without 'as', to the module
+        unordered_map<string, const ast_module*> aliases;
+        // `from a.b import f, g` or `*`: each name to the module that exports it
+        unordered_map<string, const ast_module*> imported_names;
         // AST of this file
-        vector<std::shared_ptr<AST::ASTNode>> stmts;
-        // Exported declarations
-        vector<std::shared_ptr<AST::ASTDecl>> exports;
-
-        vector<std::shared_ptr<AST::ASTDecl>> topDeclarations;
+        vector<ast_node_ptr> stmts;
+        // Point into stmts
+        vector<ast_decl*> exports;
+        vector<ast_decl*> top_declarations;
     };
+    using ast_module_ptr = unique_ptr<ast_module>;
 
-    enum class ASTVarType{
-        LOCAL,
-        FREEVAR,
-        GLOBAL,
-        NONE
-    };
-    struct ASTVar{
+    enum class ast_var_type { LOCAL, FREEVAR, GLOBAL, NONE };
+    struct ast_var {
         Token name;
-        ASTVarType type;
-
-        ASTVar(){
-            type = ASTVarType::NONE;
-        }
-        ASTVar(Token _name){
-            name = _name;
-            type = ASTVarType::NONE;
-        }
+        ast_var_type type = ast_var_type::NONE;
     };
 
-	#pragma region Expressions
+    // b, or a::b where a is the alias of an imported module
+    struct qualified_name {
+        std::optional<Token> module;
+        Token ident;
+    };
 
-	class AssignmentExpr : public ASTNode {
-	public:
-		Token name;
+    #pragma region Expressions
+
+    struct assignment_expr : node_base<assignment_expr, ast_type::ASSIGNMENT> {
+        Token name;
         Token op;
-		ASTNodePtr value;
+        ast_node_ptr value;
 
-		AssignmentExpr(Token _name, Token _op, ASTNodePtr _value) {
-			name = _name;
-            op = _op;
-			value = _value;
-			type = ASTType::ASSIGNMENT;
-		}
-		void accept(Visitor* vis) {
-			vis->visitAssignmentExpr(this);
-		}
-	};
+        assignment_expr(Token name, Token op, ast_node_ptr value)
+            : name(std::move(name)), op(std::move(op)), value(std::move(value)) {}
+    };
 
-	//used for assigning values to struct, class and array fields
-	class SetExpr : public ASTNode {
-	public:
-		ASTNodePtr callee;
-		ASTNodePtr field;
-		Token accessor;
+    // callee.field = value
+    struct set_field_expr : node_base<set_field_expr, ast_type::SET_FIELD> {
+        ast_node_ptr callee;
+        Token accessor;
+        Token field;
         Token op;
-		ASTNodePtr value;
+        ast_node_ptr value;
 
-		SetExpr(ASTNodePtr _callee, ASTNodePtr _field, Token _accessor, Token _op, ASTNodePtr _val) {
-			callee = _callee;
-			field = _field;
-			accessor = _accessor;
-            op = _op;
-			value = _val;
-			type = ASTType::SET;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitSetExpr(this);
-		}
-	};
+        set_field_expr(ast_node_ptr callee, Token accessor, Token field, Token op, ast_node_ptr value)
+            : callee(std::move(callee)), accessor(std::move(accessor)), field(std::move(field)), op(std::move(op)),
+            value(std::move(value)) {}
+    };
 
-	class ConditionalExpr : public ASTNode {
-	public:
-		ASTNodePtr condition;
-		ASTNodePtr mhs;
-		ASTNodePtr rhs;
+    // callee[index] = value
+    struct set_index_expr : node_base<set_index_expr, ast_type::SET_INDEX> {
+        ast_node_ptr callee;
+        Token bracket;
+        ast_node_ptr index;
+        Token op;
+        ast_node_ptr value;
+
+        set_index_expr(ast_node_ptr callee, Token bracket, ast_node_ptr index, Token op, ast_node_ptr value)
+            : callee(std::move(callee)), bracket(std::move(bracket)), index(std::move(index)), op(std::move(op)),
+            value(std::move(value)) {}
+    };
+
+    struct conditional_expr : node_base<conditional_expr, ast_type::CONDITIONAL> {
+        ast_node_ptr condition;
+        ast_node_ptr mhs;
+        ast_node_ptr rhs;
         Token questionmark;
         Token colon;
 
-		ConditionalExpr(ASTNodePtr _condition, ASTNodePtr _thenBranch, ASTNodePtr _elseBranch, Token _questionmark, Token _colon) {
-			condition = _condition;
-            mhs = _thenBranch;
-            rhs = _elseBranch;
-            questionmark = _questionmark;
-            colon = _colon;
-			type = ASTType::CONDITIONAL;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitConditionalExpr(this);
-		}
-	};
+        conditional_expr(ast_node_ptr condition, ast_node_ptr mhs, ast_node_ptr rhs, Token questionmark, Token colon)
+            : condition(std::move(condition)), mhs(std::move(mhs)), rhs(std::move(rhs)),
+            questionmark(std::move(questionmark)), colon(std::move(colon)) {}
+    };
 
-	class BinaryExpr : public ASTNode {
-	public:
-		Token op;
-		ASTNodePtr left;
-		ASTNodePtr right;
+    struct binary_expr : node_base<binary_expr, ast_type::BINARY> {
+        Token op;
+        ast_node_ptr left;
+        ast_node_ptr right;
 
-		BinaryExpr(ASTNodePtr _left, Token _op, ASTNodePtr _right) {
-			left = _left;
-			op = _op;
-			right = _right;
-			type = ASTType::BINARY;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitBinaryExpr(this);
-		}
-	};
+        binary_expr(ast_node_ptr left, Token op, ast_node_ptr right)
+            : op(std::move(op)), left(std::move(left)), right(std::move(right)) {}
+    };
 
-	class UnaryExpr : public ASTNode {
-	public:
-		Token op;
-		ASTNodePtr right;
-		bool isPrefix;
+    struct instanceof_expr : node_base<instanceof_expr, ast_type::INSTANCEOF> {
+        ast_node_ptr value;
+        Token op;
+        qualified_name class_name;
 
-		UnaryExpr(Token _op, ASTNodePtr _right, bool _isPrefix) {
-			op = _op;
-			right = _right;
-			isPrefix = _isPrefix;
-			type = ASTType::UNARY;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitUnaryExpr(this);
-		}
-	};
+        instanceof_expr(ast_node_ptr value, Token op, qualified_name class_name)
+            : value(std::move(value)), op(std::move(op)), class_name(std::move(class_name)) {}
+    };
 
-	class ArrayLiteralExpr : public ASTNode {
-	public:
-		vector<ASTNodePtr> members;
+    struct unary_expr : node_base<unary_expr, ast_type::UNARY> {
+        Token op;
+        ast_node_ptr right;
+        bool is_prefix;
+
+        unary_expr(Token op, ast_node_ptr right, bool is_prefix)
+            : op(std::move(op)), right(std::move(right)), is_prefix(is_prefix) {}
+    };
+
+    struct array_literal_expr : node_base<array_literal_expr, ast_type::ARRAY_LITERAL> {
+        vector<ast_node_ptr> members;
         Token bracket1;
         Token bracket2;
 
-		ArrayLiteralExpr(vector<ASTNodePtr>& _members,Token _bracket1, Token _bracket2) {
-			members = _members;
-            bracket1 = _bracket1;
-            bracket2 = _bracket2;
-			type = ASTType::ARRAY_LITERAL;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitArrayLiteralExpr(this);
-		}
-	};
+        array_literal_expr(vector<ast_node_ptr> members, Token bracket1, Token bracket2)
+            : members(std::move(members)), bracket1(std::move(bracket1)), bracket2(std::move(bracket2)) {}
+    };
 
-	class CallExpr : public ASTNode {
-	public:
-		ASTNodePtr callee;
-		vector<ASTNodePtr> args;
+    struct call_expr : node_base<call_expr, ast_type::CALL> {
+        ast_node_ptr callee;
+        vector<ast_node_ptr> args;
         Token paren1;
         Token paren2;
 
-		CallExpr(ASTNodePtr _callee, vector<ASTNodePtr>& _args, Token _paren1, Token _paren2) {
-			callee = _callee;
-			args = _args;
-            paren1 = _paren1;
-            paren2 = _paren2;
-			type = ASTType::CALL;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitCallExpr(this);
-		}
-	};
-
-    class NewExpr : public ASTNode{
-    public:
-        shared_ptr<CallExpr> call;
-        Token keyword;
-
-        NewExpr(shared_ptr<CallExpr> _call, Token _keyword) {
-            call = _call;
-            keyword = _keyword;
-            type = ASTType::NEW;
-        }
-        void accept(Visitor* vis) override {
-            vis->visitNewExpr(this);
-        }
+        call_expr(ast_node_ptr callee, vector<ast_node_ptr> args, Token paren1, Token paren2)
+            : callee(std::move(callee)), args(std::move(args)), paren1(std::move(paren1)), paren2(std::move(paren2)) {}
     };
 
-	//getting values from compound types using '.' or '[]'
-	class FieldAccessExpr : public ASTNode {
-	public:
-		ASTNodePtr callee;
-		Token accessor;
-		ASTNodePtr field;
+    struct new_expr : node_base<new_expr, ast_type::NEW> {
+        Token keyword;
+        qualified_name class_name;
+        vector<ast_node_ptr> args;
+        Token paren1;
+        Token paren2;
 
-		FieldAccessExpr(ASTNodePtr _callee, Token _accessor, ASTNodePtr _field) {
-			callee = _callee;
-			accessor = _accessor;
-			field = _field;
-			type = ASTType::FIELD_ACCESS;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitFieldAccessExpr(this);
-		}
-	};
+        new_expr(Token keyword, qualified_name class_name, vector<ast_node_ptr> args, Token paren1, Token paren2)
+            : keyword(std::move(keyword)), class_name(std::move(class_name)), args(std::move(args)),
+            paren1(std::move(paren1)), paren2(std::move(paren2)) {}
+    };
 
-	class LiteralExpr : public ASTNode {
-	public:
-		Token token;
+    // callee.field
+    struct field_access_expr : node_base<field_access_expr, ast_type::FIELD_ACCESS> {
+        ast_node_ptr callee;
+        Token accessor;
+        Token field;
 
-		LiteralExpr(Token _token) {
-			token = _token;
-			type = ASTType::LITERAL;
-		}
-		void accept(Visitor* vis) override {
-			vis->visitLiteralExpr(this);
-		}
-	};
+        field_access_expr(ast_node_ptr callee, Token accessor, Token field)
+            : callee(std::move(callee)), accessor(std::move(accessor)), field(std::move(field)) {}
+    };
 
-	struct StructEntry {
-		ASTNodePtr expr;
-		Token name;
+    // callee[index]
+    struct index_expr : node_base<index_expr, ast_type::INDEX> {
+        ast_node_ptr callee;
+        Token bracket;
+        ast_node_ptr index;
+
+        index_expr(ast_node_ptr callee, Token bracket, ast_node_ptr index)
+            : callee(std::move(callee)), bracket(std::move(bracket)), index(std::move(index)) {}
+    };
+
+    // A number, string, boolean or nil
+    struct literal_expr : node_base<literal_expr, ast_type::LITERAL> {
+        Token token;
+
+        explicit literal_expr(Token token) : token(std::move(token)) {}
+    };
+
+    // Reads a variable or a function, or 'this'
+    struct name_expr : node_base<name_expr, ast_type::NAME> {
+        qualified_name name;
+
+        explicit name_expr(qualified_name name) : name(std::move(name)) {}
+    };
+
+    struct struct_entry {
+        Token name;
         Token colon;
-		StructEntry(Token _name, Token _colon, ASTNodePtr _expr) {
-            name = _name;
-            colon = _colon;
-            expr = _expr;
-        };
-	};
+        ast_node_ptr expr;
+    };
 
-	class StructLiteral : public ASTNode {
-	public:
-		vector<StructEntry> fields;
+    struct struct_literal : node_base<struct_literal, ast_type::STRUCT> {
+        vector<struct_entry> fields;
         Token brace1;
         Token brace2;
 
-		StructLiteral(vector<StructEntry> _fields, Token _brace1, Token _brace2) {
-			fields = _fields;
-            brace1 = _brace1;
-            brace2 = _brace2;
-			type = ASTType::STRUCT;
-		}
-		void accept(Visitor* vis) {
-			vis->visitStructLiteralExpr(this);
-		}
-	};
+        struct_literal(vector<struct_entry> fields, Token brace1, Token brace2)
+            : fields(std::move(fields)), brace1(std::move(brace1)), brace2(std::move(brace2)) {}
+    };
 
-	class FuncLiteral : public ASTNode {
-	public:
-		vector<ASTVar> args;
-        int arity;
-		shared_ptr<BlockStmt> body;
+    // Here because func_literal owns one
+    struct block_stmt : node_base<block_stmt, ast_type::BLOCK> {
+        vector<ast_node_ptr> statements;
+        Token start;
+        Token end;
+
+        block_stmt(vector<ast_node_ptr> statements, Token start, Token end)
+            : statements(std::move(statements)), start(std::move(start)), end(std::move(end)) {}
+    };
+
+    struct func_literal : node_base<func_literal, ast_type::FUNC_LITERAL> {
+        vector<ast_var> args;
+        unique_ptr<block_stmt> body;
         Token keyword;
 
-		FuncLiteral(vector<ASTVar> _args, shared_ptr<BlockStmt> _body, Token _keyword) {
-			args = _args;
-			arity = _args.size();
-			body = _body;
-            keyword = _keyword;
-			type = ASTType::FUNC_LITERAL;
-		}
-		void accept(Visitor* vis) {
-			vis->visitFuncLiteral(this);
-		}
-	};
+        func_literal(vector<ast_var> args, unique_ptr<block_stmt> body, Token keyword)
+            : args(std::move(args)), body(std::move(body)), keyword(std::move(keyword)) {}
+    };
 
-	class ModuleAccessExpr : public ASTNode {
-	public:
-		Token moduleName;
-		Token ident;
-
-		ModuleAccessExpr(Token _moduleName, Token _ident) {
-			moduleName = _moduleName;
-			ident = _ident;
-			type = ASTType::MODULE_ACCESS;
-		}
-
-		void accept(Visitor* vis) {
-			vis->visitModuleAccessExpr(this);
-		}
-	};
-
-    class MacroExpr : public ASTNode {
-    public:
-        Token macroName;
+    struct macro_expr : node_base<macro_expr, ast_type::MACRO> {
+        Token macro_name;
         vector<Token> args;
 
-        MacroExpr(Token _macroName, vector<Token> _args) {
-            macroName = _macroName;
-            args = _args;
-            type = ASTType::MACRO;
-        }
-
-        void accept(Visitor* vis) {
-            vis->visitMacroExpr(this);
-        }
+        macro_expr(Token macro_name, vector<Token> args) : macro_name(std::move(macro_name)), args(std::move(args)) {}
     };
 
     #pragma endregion
 
-	#pragma region Statements
+    #pragma region Statements
 
-    class SpawnStmt : public ASTNode{
-    public:
-        ASTNodePtr callExpr;
+    struct spawn_stmt : node_base<spawn_stmt, ast_type::SPAWN> {
+        ast_node_ptr call;
         Token keyword;
 
-        SpawnStmt(ASTNodePtr _callExpr, Token _keyword) {
-            callExpr = _callExpr;
-            keyword = _keyword;
-            type = ASTType::SPAWN;
-        }
-        void accept(Visitor* vis) {
-            vis->visitSpawnStmt(this);
-        }
-
+        spawn_stmt(ast_node_ptr call, Token keyword) : call(std::move(call)), keyword(std::move(keyword)) {}
     };
 
-	class ExprStmt : public ASTNode {
-	public:
-		ASTNodePtr expr;
+    struct expr_stmt : node_base<expr_stmt, ast_type::EXPR_STMT> {
+        ast_node_ptr expr;
 
-		ExprStmt(ASTNodePtr _expr) {
-			expr = _expr;
-			type = ASTType::EXPR_STMT;
-		}
-		void accept(Visitor* vis) {
-			vis->visitExprStmt(this);
-		}
-	};
+        explicit expr_stmt(ast_node_ptr expr) : expr(std::move(expr)) {}
+    };
 
-	class VarDecl : public ASTDecl {
-	public:
-		ASTNodePtr value;
+    struct var_decl : node_base<var_decl, ast_type::VAR, ast_decl> {
+        ast_node_ptr value;
         Token op;
         Token keyword;
-        ASTVar var;
+        ast_var var;
 
-		VarDecl(Token _name, ASTNodePtr _value, Token _keyword, Token _op) {
-			var.name = _name;
-			value = _value;
-            op = _op;
-            keyword = _keyword;
-			type = ASTType::VAR;
-		}
-		void accept(Visitor* vis) {
-			vis->visitVarDecl(this);
-		}
-		Token getName() { return var.name; }
-        ASTDeclType getType() { return ASTDeclType::VAR; }
-	};
+        var_decl(Token name, ast_node_ptr value, Token keyword, Token op)
+            : value(std::move(value)), op(std::move(op)), keyword(std::move(keyword)), var { std::move(name) } {}
+        Token get_name() override { return var.name; }
+    };
 
-	class BlockStmt : public ASTNode {
-	public:
-		vector<ASTNodePtr> statements;
-        Token start;
-        Token end;
-
-		BlockStmt(vector<ASTNodePtr> _statements, const Token& _start, const Token& _end) {
-			statements = _statements;
-            start = _start;
-            end = _end;
-			type = ASTType::BLOCK;
-		}
-		void accept(Visitor* vis) {
-			vis->visitBlockStmt(this);
-		}
-	};
-
-	class IfStmt : public ASTNode {
-	public:
-		ASTNodePtr thenBranch;
-		ASTNodePtr elseBranch;
-		ASTNodePtr condition;
+    struct if_stmt : node_base<if_stmt, ast_type::IF> {
+        ast_node_ptr then_branch;
+        ast_node_ptr else_branch;
+        ast_node_ptr condition;
         Token keyword;
 
-		IfStmt(ASTNodePtr _then, ASTNodePtr _else, ASTNodePtr _condition, Token _keyword) {
-			condition = _condition;
-			thenBranch = _then;
-			elseBranch = _else;
-            keyword = _keyword;
-			type = ASTType::IF;
-		}
-		void accept(Visitor* vis) {
-			vis->visitIfStmt(this);
-		}
-	};
+        if_stmt(ast_node_ptr then_branch, ast_node_ptr else_branch, ast_node_ptr condition, Token keyword)
+            : then_branch(std::move(then_branch)), else_branch(std::move(else_branch)), condition(std::move(condition)),
+            keyword(std::move(keyword)) {}
+    };
 
-	class WhileStmt : public ASTNode {
-	public:
-		ASTNodePtr body;
-		ASTNodePtr condition;
+    struct while_stmt : node_base<while_stmt, ast_type::WHILE> {
+        ast_node_ptr body;
+        ast_node_ptr condition;
         Token keyword;
 
-		WhileStmt(ASTNodePtr _body, ASTNodePtr _condition, Token _keyword) {
-			body = _body;
-			condition = _condition;
-            keyword = _keyword;
-			type = ASTType::WHILE;
-		}
-		void accept(Visitor* vis) {
-			vis->visitWhileStmt(this);
-		}
-	};
+        while_stmt(ast_node_ptr body, ast_node_ptr condition, Token keyword)
+            : body(std::move(body)), condition(std::move(condition)), keyword(std::move(keyword)) {}
+    };
 
-	class ForStmt : public ASTNode {
-	public:
-		ASTNodePtr body;
-		ASTNodePtr init;
-		ASTNodePtr condition;
-		ASTNodePtr increment;
+    struct for_stmt : node_base<for_stmt, ast_type::FOR> {
+        ast_node_ptr body;
+        ast_node_ptr init;
+        ast_node_ptr condition;
+        ast_node_ptr increment;
         Token keyword;
 
-		ForStmt(ASTNodePtr _init, ASTNodePtr _condition, ASTNodePtr _increment, ASTNodePtr _body, Token _keyword) {
-			init = _init;
-			condition = _condition;
-			increment = _increment;
-			body = _body;
-            keyword = _keyword;
-			type = ASTType::FOR;
-		}
-		void accept(Visitor* vis) {
-			vis->visitForStmt(this);
-		}
-	};
+        for_stmt(ast_node_ptr init, ast_node_ptr condition, ast_node_ptr increment, ast_node_ptr body, Token keyword)
+            : body(std::move(body)), init(std::move(init)), condition(std::move(condition)),
+            increment(std::move(increment)), keyword(std::move(keyword)) {}
+    };
 
-	class BreakStmt : public ASTNode {
-	public:
+    // break, continue or advance
+    struct jump_stmt : node_base<jump_stmt, ast_type::JUMP> {
         Token keyword;
 
-        BreakStmt(Token _keyword) {
-            keyword = _keyword;
-            type = ASTType::BREAK;
-        }
-		void accept(Visitor* vis) {
-			vis->visitBreakStmt(this);
-		}
-	};
+        explicit jump_stmt(Token keyword) : keyword(std::move(keyword)) {}
+    };
 
-	class ContinueStmt : public ASTNode {
-	public:
+    struct case_stmt : node_base<case_stmt, ast_type::CASE> {
+        // 'case' or 'default'
+        Token case_type;
+        vector<Token> constants;
+        vector<ast_node_ptr> stmts;
+
+        case_stmt(Token case_type, vector<Token> constants, vector<ast_node_ptr> stmts)
+            : case_type(std::move(case_type)), constants(std::move(constants)), stmts(std::move(stmts)) {}
+    };
+
+    struct switch_stmt : node_base<switch_stmt, ast_type::SWITCH> {
+        ast_node_ptr expr;
+        vector<unique_ptr<case_stmt>> cases;
         Token keyword;
 
-		ContinueStmt(Token _keyword) {
-            keyword = _keyword;
-			type = ASTType::CONTINUE;
-		}
-		void accept(Visitor* vis) {
-			vis->visitContinueStmt(this);
-		}
-	};
+        switch_stmt(ast_node_ptr expr, vector<unique_ptr<case_stmt>> cases, Token keyword)
+            : expr(std::move(expr)), cases(std::move(cases)), keyword(std::move(keyword)) {}
+    };
 
-	class SwitchStmt : public ASTNode {
-	public:
-		ASTNodePtr expr;
-		vector<shared_ptr<CaseStmt>> cases;
-		bool hasDefault;
+    struct func_decl : node_base<func_decl, ast_type::FUNC, ast_decl> {
+        vector<ast_var> args;
+        unique_ptr<block_stmt> body;
+        Token name;
         Token keyword;
 
-		SwitchStmt(ASTNodePtr _expr, vector<shared_ptr<CaseStmt>> _cases, bool _hasDefault, Token _keyword) {
-			expr = _expr;
-			cases = _cases;
-			hasDefault = _hasDefault;
-            keyword = _keyword;
-			type = ASTType::SWITCH;
-		}
-		void accept(Visitor* vis) {
-			vis->visitSwitchStmt(this);
-		}
-	};
+        func_decl(Token name, vector<ast_var> args, unique_ptr<block_stmt> body, Token keyword)
+            : args(std::move(args)), body(std::move(body)), name(std::move(name)), keyword(std::move(keyword)) {}
+        Token get_name() override { return name; }
+    };
 
-	class CaseStmt : public ASTNode {
-	public:
-		vector<Token> constants;
-		vector<ASTNodePtr> stmts;
-		Token caseType;//case or default
-
-		CaseStmt(vector<Token> _constants, vector<ASTNodePtr>& _stmts) {
-			constants = _constants;
-			stmts = _stmts;
-			type = ASTType::CASE;
-		}
-		void accept(Visitor* vis) {
-			vis->visitCaseStmt(this);
-		}
-	};
-
-	class AdvanceStmt : public ASTNode {
-	public:
-        Token keyword;
-		AdvanceStmt(Token _keyword) {
-            keyword = _keyword;
-			type = ASTType::ADVANCE;
-		}
-		void accept(Visitor* vis) {
-			vis->visitAdvanceStmt(this);
-		}
-	};
-
-	class FuncDecl : public ASTDecl {
-	public:
-		vector<ASTVar> args;
-		shared_ptr<BlockStmt> body;
-		Token name;
+    struct return_stmt : node_base<return_stmt, ast_type::RETURN> {
+        ast_node_ptr expr;
         Token keyword;
 
-		FuncDecl(Token _name, vector<ASTVar> _args, shared_ptr<BlockStmt> _body, Token _keyword) {
-			name = _name;
-			args = _args;
-			body = _body;
-            keyword = _keyword;
-			type = ASTType::FUNC;
-		}
-		void accept(Visitor* vis) {
-			vis->visitFuncDecl(this);
-		}
-		Token getName() { return name; }
-        ASTDeclType getType() { return ASTDeclType::FUNCTION; }
-	};
+        return_stmt(ast_node_ptr expr, Token keyword) : expr(std::move(expr)), keyword(std::move(keyword)) {}
+    };
 
-	class ReturnStmt : public ASTNode {
-	public:
-		ASTNodePtr expr;
-		// For error reporting
-		Token keyword;
-
-		ReturnStmt(ASTNodePtr _expr, Token _keyword) {
-			expr = _expr;
-			keyword = _keyword;
-			type = ASTType::RETURN;
-		}
-		void accept(Visitor* vis) {
-			vis->visitReturnStmt(this);
-		}
-	};
-
-    struct ClassMethod{
-        bool isPublic;
-        bool overrides;
+    struct class_method {
+        bool is_public;
+        // The 'override' keyword, type NONE without it
         Token override;
-        shared_ptr<FuncDecl> method;
-
-        ClassMethod(bool _isPublic, Token _override, shared_ptr<FuncDecl> _method)
-        : isPublic(_isPublic), override(_override), method(_method), overrides(_override.type == TokenType::OVERRIDE) {}
+        unique_ptr<func_decl> method;
+        bool overrides = override.type == TokenType::OVERRIDE;
     };
 
-    struct ClassField{
-        bool isPublic;
+    struct class_field {
+        bool is_public;
         Token field;
-
-        ClassField(bool _isPublic, Token _field) : isPublic(_isPublic), field(_field) {}
     };
 
-	class ClassDecl : public ASTDecl {
-	public:
-		Token name;
+    struct class_decl : node_base<class_decl, ast_type::CLASS, ast_decl> {
+        Token name;
         Token keyword;
         Token colon; // Optional
-		ASTNodePtr inheritedClass;
-		vector<ClassMethod> methods;
-        vector<ClassField> fields;
+        std::optional<qualified_name> superclass;
+        vector<class_method> methods;
+        vector<class_field> fields;
 
-		ClassDecl(Token _name, Token _keyword, Token _colon, vector<ClassMethod> _methods, vector<ClassField> _fields,
-                  ASTNodePtr _inheritedClass) {
-			name = _name;
-			methods = _methods;
-            fields = _fields;
-            keyword = _keyword;
-            colon = _colon;
-			inheritedClass = _inheritedClass;
-			type = ASTType::CLASS;
-		}
-		void accept(Visitor* vis) {
-			vis->visitClassDecl(this);
-		}
-		Token getName() { return name; }
-        ASTDeclType getType() { return ASTDeclType::CLASS; }
-	};
-#pragma endregion
+        class_decl(Token name, Token keyword, Token colon, vector<class_method> methods, vector<class_field> fields,
+            std::optional<qualified_name> superclass)
+            : name(std::move(name)), keyword(std::move(keyword)), colon(std::move(colon)),
+            superclass(std::move(superclass)), methods(std::move(methods)), fields(std::move(fields)) {}
+        Token get_name() override { return name; }
+    };
+    #pragma endregion
 
+    inline bool is_this(const ast_node_ptr& node) {
+        auto name = as<name_expr>(node);
+        return name && name->name.ident.type == TokenType::THIS;
+    }
 }

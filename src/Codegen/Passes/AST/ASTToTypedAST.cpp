@@ -1,5 +1,4 @@
 #include "ASTToTypedAST.h"
-#include "../../../AST/ASTProbe.h"
 #include "../../../Includes/fmt/format.h"
 #include "../../../ErrorHandling/errorHandler.h"
 #include "../../../TypedAST/Types.h"
@@ -7,9 +6,9 @@
 using namespace passes;
 using namespace typedASTParser;
 
-ASTTransformer::ASTTransformer(vector<AST::ASTModule> &_units, errorHandler::ErrorHandler& errHandler)
+ASTTransformer::ASTTransformer(vector<AST::ast_module_ptr> &_units, errorHandler::ErrorHandler& errHandler)
                 : units(_units), errHandler(errHandler) {
-    curUnitIndex = 0;
+    curUnit = nullptr;
     hadError = false;
     current = nullptr;
     currentClass = nullptr;
@@ -18,23 +17,23 @@ ASTTransformer::ASTTransformer(vector<AST::ASTModule> &_units, errorHandler::Err
 }
 
 std::pair<std::shared_ptr<CFG::Function>, vector<File*>>
-ASTTransformer::run(std::unordered_map<AST::FuncLiteral*, vector<closureConversion::FreeVariable>> _freevarMap){
-    freevarMap = _freevarMap;
+ASTTransformer::run(AST::free_var_map _freevarMap){
+    freevarMap = std::move(_freevarMap);
     current = new CurrentChunkInfo(nullptr, FuncType::TYPE_SCRIPT, "func.main");
     declareNativeFunctions();
-    for (AST::ASTModule& unit : units) {
-        sourceFiles.push_back(unit.file);
-        for (int i = 0; i < unit.stmts.size(); i++) {
+    for (auto& unit : units) {
+        curUnit = unit.get();
+        sourceFiles.push_back(unit->file);
+        for (int i = 0; i < unit->stmts.size(); i++) {
             // Doing this here so that even if an error is detected, we go on and possibly catch other(valid) errors
             try {
-                auto stmts = evalASTStmt(unit.stmts[i]);
+                auto stmts = evalASTStmt(unit->stmts[i]);
                 current->func->block.stmts.insert(current->func->block.stmts.end(), stmts.begin(), stmts.end());
             }
             catch (TransformerException e) {
                 // Do nothing, only used for unwinding the stack
             }
         }
-        curUnitIndex++;
     }
     auto fn = current->func;
     delete current;
@@ -53,98 +52,78 @@ ankerl::unordered_dense::map<string, types::tyPtr>& ASTTransformer::getNativeFun
 }
 
 #pragma region Visitor
-static inline Token probeToken(AST::ASTNodePtr ptr){
-    AST::ASTProbe p;
-    ptr->accept(&p);
-    return p.getProbedToken();
+void ASTTransformer::visit(AST::assignment_expr& expr){
+    auto rhs = evalASTExpr(expr.value);
+    returnedExpr = storeToVar(expr.name, expr.op, rhs);
 }
-
-void ASTTransformer::visitAssignmentExpr(AST::AssignmentExpr* expr){
-    auto rhs = evalASTExpr(expr->value);
-    returnedExpr = storeToVar(expr->name, expr->op, rhs);
+static CFG::SetType set_type(TokenType op){
+    switch(op){
+        case TokenType::PLUS_EQUAL: return CFG::SetType::ADD_SET;
+        case TokenType::MINUS_EQUAL: return CFG::SetType::SUB_SET;
+        case TokenType::STAR_EQUAL: return CFG::SetType::MUL_SET;
+        case TokenType::SLASH_EQUAL: return CFG::SetType::DIV_SET;
+        case TokenType::PERCENTAGE_EQUAL: return CFG::SetType::REM_SET;
+        case TokenType::BITWISE_AND_EQUAL: return CFG::SetType::AND_SET;
+        case TokenType::BITWISE_OR_EQUAL: return CFG::SetType::OR_SET;
+        case TokenType::BITWISE_XOR_EQUAL: return CFG::SetType::XOR_SET;
+        default: return CFG::SetType::SET;
+    }
 }
-void ASTTransformer::visitSetExpr(AST::SetExpr* expr){
-    // Needed because transforming a.b += 2 to a.b = a.b + 2 is illegal since eval-ing a could have side effects
-    CFG::SetType operationType;
-    switch(expr->op.type){
-        case TokenType::EQUAL: operationType = CFG::SetType::SET; break;
-        case TokenType::PLUS_EQUAL: operationType = CFG::SetType::ADD_SET; break;
-        case TokenType::MINUS_EQUAL: operationType = CFG::SetType::SUB_SET; break;
-        case TokenType::STAR_EQUAL: operationType = CFG::SetType::MUL_SET; break;
-        case TokenType::SLASH_EQUAL: operationType = CFG::SetType::DIV_SET; break;
-        case TokenType::PERCENTAGE_EQUAL: operationType = CFG::SetType::REM_SET; break;
-        case TokenType::BITWISE_AND_EQUAL: operationType = CFG::SetType::AND_SET; break;
-        case TokenType::BITWISE_OR_EQUAL: operationType = CFG::SetType::OR_SET; break;
-        case TokenType::BITWISE_XOR_EQUAL: operationType = CFG::SetType::XOR_SET; break;
-    }
-
-    if(expr->accessor.type == TokenType::LEFT_BRACKET){
-        auto collection = evalASTExpr(expr->callee);
-        auto field = evalASTExpr(expr->field);
-        auto toStore = evalASTExpr(expr->value);
-
-        auto dbg = AST::CollectionSetDebugInfo(expr->accessor, expr->op);
-        returnedExpr = std::make_shared<CFG::CollectionSet>(collection, field, toStore, operationType, dbg);
-        return;
-    }
+// Transforming a.b += 2 to a.b = a.b + 2 is illegal since eval-ing a could have side effects
+void ASTTransformer::visit(AST::set_field_expr& expr){
     // Tries to resolve this.field = expr if we're currently inside a method
-    auto resolved = tryResolveThis(expr, operationType);
-    if(resolved) {
-        returnedExpr = resolved;
-    }else {
-        // Guaranteed to be a literal
-        Token field = probeToken(expr->field);
-        auto dbg = AST::InstSetDebugInfo(field, expr->accessor, expr->op);
-        auto instance = evalASTExpr(expr->callee);
-        auto toStore = evalASTExpr(expr->value);
+    auto resolved = tryResolveThis(expr);
+    if(!resolved) {
+        auto dbg = AST::InstSetDebugInfo(expr.field, expr.accessor, expr.op);
+        auto instance = evalASTExpr(expr.callee);
+        auto toStore = evalASTExpr(expr.value);
 
-        resolved = std::make_shared<CFG::InstSet>(instance, field.getLexeme(), toStore, operationType, dbg);
+        resolved = std::make_shared<CFG::InstSet>(instance, expr.field.getLexeme(), toStore, set_type(expr.op.type), dbg);
     }
 
     returnedExpr = resolved;
 }
-void ASTTransformer::visitFieldAccessExpr(AST::FieldAccessExpr* expr) {
-    if(expr->accessor.type == TokenType::LEFT_BRACKET){
-        auto collection = evalASTExpr(expr->callee);
-        auto field = evalASTExpr(expr->field);
-        auto dbg = AST::CollectionAccessDebugInfo(expr->accessor);
-        returnedExpr = std::make_shared<CFG::CollectionGet>(collection, field, dbg);
-        return;
-    }
+void ASTTransformer::visit(AST::set_index_expr& expr){
+    auto collection = evalASTExpr(expr.callee);
+    auto field = evalASTExpr(expr.index);
+    auto toStore = evalASTExpr(expr.value);
 
+    auto dbg = AST::CollectionSetDebugInfo(expr.bracket, expr.op);
+    returnedExpr = std::make_shared<CFG::CollectionSet>(collection, field, toStore, set_type(expr.op.type), dbg);
+}
+void ASTTransformer::visit(AST::field_access_expr& expr) {
     // Tries to resolve this.field if we're currently inside a method
     auto resolved = tryResolveThis(expr);
     if(resolved) {
         returnedExpr = resolved;
         return;
     }
-    // Guaranteed to be a literal
-    Token field = probeToken(expr->field);
-    auto inst = evalASTExpr(expr->callee);
-    auto dbg = AST::InstGetDebugInfo(field, expr->accessor);
-    returnedExpr = std::make_shared<CFG::InstGet>(inst, field.getLexeme(), dbg);
+    auto inst = evalASTExpr(expr.callee);
+    auto dbg = AST::InstGetDebugInfo(expr.field, expr.accessor);
+    returnedExpr = std::make_shared<CFG::InstGet>(inst, expr.field.getLexeme(), dbg);
+}
+void ASTTransformer::visit(AST::index_expr& expr) {
+    auto collection = evalASTExpr(expr.callee);
+    auto field = evalASTExpr(expr.index);
+    auto dbg = AST::CollectionAccessDebugInfo(expr.bracket);
+    returnedExpr = std::make_shared<CFG::CollectionGet>(collection, field, dbg);
 }
 
-void ASTTransformer::visitConditionalExpr(AST::ConditionalExpr* expr) {
-    auto cond = evalASTExpr(expr->condition);
-    auto thenBranch = evalASTExpr(expr->mhs);
-    auto elseBranch = evalASTExpr(expr->rhs);
+void ASTTransformer::visit(AST::conditional_expr& expr) {
+    auto cond = evalASTExpr(expr.condition);
+    auto thenBranch = evalASTExpr(expr.mhs);
+    auto elseBranch = evalASTExpr(expr.rhs);
 
-    auto dbg = AST::ConditionalExprDebugInfo(expr->questionmark, expr->colon);
+    auto dbg = AST::ConditionalExprDebugInfo(expr.questionmark, expr.colon);
 
     returnedExpr = std::make_shared<CFG::ConditionalExpr>(cond, thenBranch, elseBranch, dbg);
 }
-void ASTTransformer::visitBinaryExpr(AST::BinaryExpr* expr) {
-    auto dbg = AST::BinaryExprDebugInfo(expr->op);
+void ASTTransformer::visit(AST::binary_expr& expr) {
+    auto dbg = AST::BinaryExprDebugInfo(expr.op);
 
-    auto lhs = evalASTExpr(expr->left);
-    if(expr->op.type == TokenType::IS){
-        returnedExpr = createInstanceofExpr(lhs, expr->right, dbg);
-        return;
-    }
-
-    auto rhs = evalASTExpr(expr->right);
-    switch(expr->op.type){
+    auto lhs = evalASTExpr(expr.left);
+    auto rhs = evalASTExpr(expr.right);
+    switch(expr.op.type){
         case TokenType::MINUS:
         case TokenType::PLUS:
         case TokenType::SLASH:
@@ -157,7 +136,7 @@ void ASTTransformer::visitBinaryExpr(AST::BinaryExpr* expr) {
         case TokenType::BITSHIFT_LEFT:
         case TokenType::BITSHIFT_RIGHT:{
             CFG::ArithmeticOp op;
-            switch(expr->op.type){
+            switch(expr.op.type){
                 case TokenType::MINUS: op = CFG::ArithmeticOp::SUB; break;
                 case TokenType::PLUS: op = CFG::ArithmeticOp::ADD; break;
                 case TokenType::SLASH: op = CFG::ArithmeticOp::DIV; break;
@@ -184,7 +163,7 @@ void ASTTransformer::visitBinaryExpr(AST::BinaryExpr* expr) {
         case TokenType::OR:
         case TokenType::IS:{
             CFG::ComparisonOp op;
-            switch(expr->op.type){
+            switch(expr.op.type){
                 case TokenType::BANG_EQUAL: op = CFG::ComparisonOp::NOT_EQUAL; break;
                 case TokenType::EQUAL_EQUAL: op = CFG::ComparisonOp::EQUAL; break;
                 case TokenType::GREATER: op = CFG::ComparisonOp::GREAT; break;
@@ -199,76 +178,79 @@ void ASTTransformer::visitBinaryExpr(AST::BinaryExpr* expr) {
         }
     }
 }
-void ASTTransformer::visitUnaryExpr(AST::UnaryExpr* expr) {
-    auto rhs = evalASTExpr(expr->right);
+void ASTTransformer::visit(AST::instanceof_expr& expr) {
+    auto lhs = evalASTExpr(expr.value);
+    auto info = getClassInfo(expr.class_name);
+    auto dbg = AST::BinaryExprDebugInfo(expr.op);
+    returnedExpr = std::make_shared<CFG::InstanceofExpr>(lhs, info->mangledName, info->classTy, dbg);
+}
+void ASTTransformer::visit(AST::unary_expr& expr) {
+    auto rhs = evalASTExpr(expr.right);
     CFG::UnaryOp op;
 
-    switch(expr->op.type){
+    switch(expr.op.type){
         case TokenType::TILDA: op = CFG::UnaryOp::BIN_NEG; break;
         case TokenType::BANG: op = CFG::UnaryOp::NEG; break;
         case TokenType::MINUS: op = CFG::UnaryOp::FNEG; break;
-        case TokenType::INCREMENT: op = expr->isPrefix ? CFG::UnaryOp::INC_PRE : CFG::UnaryOp::INC_POST; break;
-        case TokenType::DECREMENT: op = expr->isPrefix ? CFG::UnaryOp::DEC_PRE : CFG::UnaryOp::DEC_POST; break;
+        case TokenType::INCREMENT: op = expr.is_prefix ? CFG::UnaryOp::INC_PRE : CFG::UnaryOp::INC_POST; break;
+        case TokenType::DECREMENT: op = expr.is_prefix ? CFG::UnaryOp::DEC_PRE : CFG::UnaryOp::DEC_POST; break;
     }
-    auto dbg = AST::UnaryExprDebugInfo(expr->op);
+    auto dbg = AST::UnaryExprDebugInfo(expr.op);
     if((op == CFG::UnaryOp::INC_POST || op == CFG::UnaryOp::DEC_POST) && rhs->type == CFG::NodeType::COLLECTION_GET){
         auto get = std::reinterpret_pointer_cast<CFG::CollectionGet>(rhs);
-        auto one = std::make_shared<CFG::LiteralExpr>(1.0, AST::LiteralDebugInfo(expr->op));
+        auto one = std::make_shared<CFG::LiteralExpr>(1.0, AST::LiteralDebugInfo(expr.op));
         auto setTy = op == CFG::UnaryOp::INC_POST ? CFG::SetType::INC_POST : CFG::SetType::DEC_POST;
         returnedExpr = std::make_shared<CFG::CollectionSet>(
             get->collection, get->field, one, setTy,
-            AST::CollectionSetDebugInfo(get->dbgInfo.accessor, expr->op)
+            AST::CollectionSetDebugInfo(get->dbgInfo.accessor, expr.op)
         );
         return;
     }
     returnedExpr = std::make_shared<CFG::UnaryExpr>(rhs, op, dbg);
 }
 
-void ASTTransformer::visitCallExpr(AST::CallExpr* expr) {
-    auto callee = evalASTExpr(expr->callee);
+void ASTTransformer::visit(AST::call_expr& expr) {
+    auto callee = evalASTExpr(expr.callee);
     vector<CFG::exprPtr> args;
-    for(auto arg : expr->args) args.push_back(evalASTExpr(arg));
+    for (auto& arg : expr.args) args.push_back(evalASTExpr(arg));
 
-    auto tryInvoke = tryConvertToInvoke(callee, args, expr->paren1, expr->paren2);
+    auto tryInvoke = tryConvertToInvoke(callee, args, expr.paren1, expr.paren2);
     if(tryInvoke) {
         returnedExpr = tryInvoke;
         return;
     }
 
-    auto dbg = AST::CallExprDebugInfo(expr->paren1, expr->paren2);
+    auto dbg = AST::CallExprDebugInfo(expr.paren1, expr.paren2);
 
     returnedExpr = std::make_shared<CFG::CallExpr>(callee, args, dbg);
 }
-void ASTTransformer::visitNewExpr(AST::NewExpr* expr) {
-    auto klass = getClassInfoFromExpr(expr->call->callee);
+void ASTTransformer::visit(AST::new_expr& expr) {
+    auto klass = getClassInfo(expr.class_name);
     vector<CFG::exprPtr> args;
-    for(auto arg : expr->call->args){
+    for (auto& arg : expr.args){
         args.push_back(evalASTExpr(arg));
     }
-    Token className = probeToken(expr->call->callee);
-
-    auto dbg = AST::NewExprDebugInfo(expr->keyword, className, expr->call->paren1, expr->call->paren2);
-    auto varDbg = AST::VarReadDebugInfo(className);
+    auto dbg = AST::NewExprDebugInfo(expr.keyword, expr.class_name.ident, expr.paren1, expr.paren2);
 
     returnedExpr = std::make_shared<CFG::NewExpr>(klass->mangledName, args, dbg);
     returnedExpr->exprType = std::make_shared<types::InstanceType>(klass->classTy);
 }
 
-void ASTTransformer::visitArrayLiteralExpr(AST::ArrayLiteralExpr* expr) {
+void ASTTransformer::visit(AST::array_literal_expr& expr) {
     vector<CFG::exprPtr> fields;
-    for(auto field : expr->members){
+    for (auto& field : expr.members){
         fields.push_back(evalASTExpr(field));
     }
 
-    auto dbg = AST::ArrayLiteralDebugInfo(expr->bracket1, expr->bracket2);
+    auto dbg = AST::ArrayLiteralDebugInfo(expr.bracket1, expr.bracket2);
 
     returnedExpr = std::make_shared<CFG::ArrayExpr>(fields, dbg);
 }
-void ASTTransformer::visitStructLiteralExpr(AST::StructLiteral* expr) {
+void ASTTransformer::visit(AST::struct_literal& expr) {
     vector<std::pair<string, CFG::exprPtr>> fields;
     vector<AST::StructDbgInfoField> fieldsDbg;
 
-    for(auto field : expr->fields){
+    for (auto& field : expr.fields){
         //this gets rid of quotes, ""Hello world""->"Hello world"
         string temp = field.name.getLexeme();
         temp.erase(0, 1);
@@ -277,7 +259,7 @@ void ASTTransformer::visitStructLiteralExpr(AST::StructLiteral* expr) {
         fields.emplace_back(temp, evalASTExpr(field.expr));
     }
 
-    auto dbg = AST::StructLiteralDebugInfo(expr->brace1, fieldsDbg, expr->brace2);
+    auto dbg = AST::StructLiteralDebugInfo(expr.brace1, fieldsDbg, expr.brace2);
 
     returnedExpr = std::make_shared<CFG::HashmapExpr>(fields, dbg);
 }
@@ -309,11 +291,11 @@ static string convertBackSlashToEscape(string input)
     }
     return output;
 }
-void ASTTransformer::visitLiteralExpr(AST::LiteralExpr* expr) {
+void ASTTransformer::visit(AST::literal_expr& expr) {
     std::variant<double, bool, void*, string> variant;
-    switch(expr->token.type){
+    switch(expr.token.type){
         case TokenType::STRING:{
-            string temp = expr->token.getLexeme();
+            string temp = expr.token.getLexeme();
             temp.erase(0, 1);
             temp.erase(temp.size() - 1, 1);
             temp = convertBackSlashToEscape(temp);
@@ -321,40 +303,31 @@ void ASTTransformer::visitLiteralExpr(AST::LiteralExpr* expr) {
             break;
         }
         case TokenType::NUMBER:{
-            variant = std::stod(expr->token.getLexeme());
+            variant = std::stod(expr.token.getLexeme());
             break;
         }
         case TokenType::TRUE:
         case TokenType::FALSE:{
-            variant = expr->token.type == TokenType::TRUE;
+            variant = expr.token.type == TokenType::TRUE;
             break;
         }
         case TokenType::NIL:{
             variant = nullptr;
             break;
         }
-        case TokenType::IDENTIFIER:{
-            returnedExpr = readVar(expr->token);
-            return;
-        }
-        case TokenType::THIS:{
-            if (currentClass == nullptr) error(expr->token, "Can't use keyword 'this' outside of a class.");
-            returnedExpr = readVar(expr->token);
-            return;
-        }
         default: break; // Unreachable
     }
-    auto dbg = AST::LiteralDebugInfo(expr->token);
+    auto dbg = AST::LiteralDebugInfo(expr.token);
     returnedExpr = std::make_shared<CFG::LiteralExpr>(variant, dbg);
 }
 
 static string classContainsMethod(string publicField, std::shared_ptr<ClassChunkInfo> klass);
 
 static int anonFuncCounter = 0;
-void ASTTransformer::visitFuncLiteral(AST::FuncLiteral* expr) {
-    auto freevars = freevarMap.at(expr);
+void ASTTransformer::visit(AST::func_literal& expr) {
+    auto freevars = freevarMap.at(&expr);
 
-    createNewFunc("anonfunc." + std::to_string(anonFuncCounter++), expr->arity, FuncType::TYPE_FUNC);
+    createNewFunc("anonfunc." + std::to_string(anonFuncCounter++), expr.args.size(), FuncType::TYPE_FUNC);
 
     // Upvalues are gathered from the enclosing function
     for(int i = 0; i < freevars.size(); i++){
@@ -363,7 +336,7 @@ void ASTTransformer::visitFuncLiteral(AST::FuncLiteral* expr) {
         std::shared_ptr<CFG::VarDecl> freevarPtr = nullptr;
         std::shared_ptr<CFG::VarDecl> varToCapturePtr = nullptr;
 
-        if(freevar.isLocal) varToCapturePtr = current->enclosing->locals[freevar.index].ptr;
+        if(freevar.is_local) varToCapturePtr = current->enclosing->locals[freevar.index].ptr;
         else varToCapturePtr = current->enclosing->freevars[freevar.index].ptr;
 
         freevarPtr = std::make_shared<CFG::VarDecl>(CFG::VarType::FREEVAR);
@@ -374,97 +347,100 @@ void ASTTransformer::visitFuncLiteral(AST::FuncLiteral* expr) {
     }
 
     // endScope is in endFuncDecl
-    auto scopeEdge = beginScope(expr->body->start);
+    auto scopeEdge = beginScope(expr.body->start);
 
-    declareFuncArgs(expr->args);
-    current->func->block = parseStmtsToBlock(expr->body->statements);
+    declareFuncArgs(expr.args);
+    current->func->block = parseStmtsToBlock(expr.body->statements);
     current->func->block.stmts.insert(current->func->block.stmts.begin(), scopeEdge);
     auto fvars = current->freevarPtrs;
-    auto func = endFuncDecl(expr->body->end);
+    auto func = endFuncDecl(expr.body->end);
     vector<Token> params;
-    for(auto arg : expr->args) params.push_back(arg.name);
+    for (auto& arg : expr.args) params.push_back(arg.name);
 
-    auto dbg = AST::FuncLiteralDebugInfo(expr->keyword, params);
+    auto dbg = AST::FuncLiteralDebugInfo(expr.keyword, params);
 
     returnedExpr = std::make_shared<CFG::CreateClosureExpr>(func, fvars, dbg);
     func->fnTy = std::make_shared<types::FunctionType>(params.size(), types::getBasicType(types::TypeFlag::ANY), freevars.size() > 0);
     returnedExpr->exprType = func->fnTy;
 }
-// Checks if 'symbol' exists in a module which was imported with the alias 'moduleAlias',
-// If it exists return varPtr which holds the pointer to the global
-void ASTTransformer::visitModuleAccessExpr(AST::ModuleAccessExpr* expr) {
-    Token moduleAlias = expr->moduleName;
-    Token symbol = expr->ident;
-    int module = resolveAlias(moduleAlias);
+void ASTTransformer::visit(AST::name_expr& expr) {
+    auto& [moduleAlias, symbol] = expr.name;
+    if(!moduleAlias){
+        if(symbol.type == TokenType::THIS && currentClass == nullptr) error(symbol, "Can't use keyword 'this' outside of a class.");
+        returnedExpr = readVar(symbol);
+        return;
+    }
+    // Checks if 'symbol' exists in the module which was imported with the alias 'moduleAlias'
+    auto& module = resolveAlias(*moduleAlias);
     string fullSymbol = computeFullSymbol(symbol.getLexeme(), module);
     if(globals.contains(fullSymbol)){
         auto ptr = globals.at(fullSymbol).valPtr;
-        auto dbg = AST::VarReadDebugInfo(expr->ident);
+        auto dbg = AST::VarReadDebugInfo(symbol);
         returnedExpr = std::make_shared<CFG::VarRead>(ptr, dbg);
         return;
     }else if(globalClasses.contains(fullSymbol)){
         error(symbol, fmt::format("Classes aren't first class values."));
     }
 
-    error(symbol, fmt::format("Module '{}' with alias '{}' doesn't export this symbol.", units[module].name, moduleAlias.getLexeme()));
+    error(symbol, fmt::format("Module '{}' with alias '{}' doesn't export this symbol.", module.name, moduleAlias->getLexeme()));
 }
 // This shouldn't ever be visited as every macro should be expanded after AST is generatefd
-void ASTTransformer::visitMacroExpr(AST::MacroExpr* expr) {
+void ASTTransformer::visit(AST::macro_expr& expr) {
     error("Non-expanded macro encountered during compilation.");
 }
 
-void ASTTransformer::visitVarDecl(AST::VarDecl* decl) {
-    string fullGlobalSymbol = computeFullSymbol(decl->var.name.getLexeme(), curUnitIndex);
+void ASTTransformer::visit(AST::var_decl& decl) {
+    string fullGlobalSymbol = computeFullSymbol(decl.var.name.getLexeme(), *curUnit);
 
     varPtr var;
-    if(decl->var.type == AST::ASTVarType::GLOBAL){
-        var = declareGlobalVar(fullGlobalSymbol, AST::ASTDeclType::VAR);
-    }else var = declareLocalVar(decl->var);
+    if(decl.var.type == AST::ast_var_type::GLOBAL){
+        var = declareGlobalVar(fullGlobalSymbol, CFG::VarType::GLOBAL);
+    }else var = declareLocalVar(decl.var);
 
     // Compile the right side of the declaration, if there is no right side, the variable is initialized as nil
 
     auto dbg = AST::LiteralDebugInfo(Token()); // Never used
 
     CFG::exprPtr initializer = std::make_shared<CFG::LiteralExpr>(nullptr, dbg);
-    if (decl->value != nullptr) {
-        initializer = evalASTExpr(decl->value);
+    if (decl.value != nullptr) {
+        initializer = evalASTExpr(decl.value);
     }
 
-    if(decl->var.type == AST::ASTVarType::GLOBAL){
-        defineGlobalVar(fullGlobalSymbol, AST::VarDeclDebugInfo(decl->keyword, decl->getName()));
-    }else defineLocalVar(AST::VarDeclDebugInfo(decl->keyword, decl->getName()));
+    if(decl.var.type == AST::ast_var_type::GLOBAL){
+        defineGlobalVar(fullGlobalSymbol, AST::VarDeclDebugInfo(decl.keyword, decl.get_name()));
+    }else defineLocalVar(AST::VarDeclDebugInfo(decl.keyword, decl.get_name()));
 
-    auto toStore = current->set_antecedents(std::make_shared<CFG::ExprStmt>(storeToVar(decl->var.name, decl->op, initializer)));
+    auto toStore = current->set_antecedents(std::make_shared<CFG::ExprStmt>(storeToVar(decl.var.name, decl.op, initializer)));
     nodesToReturn = {var, toStore};
 }
 
-void ASTTransformer::visitFuncDecl(AST::FuncDecl* decl) {
-    string fullGlobalSymbol = computeFullSymbol(decl->getName().getLexeme(), curUnitIndex);
-    createNewFunc("func." + fullGlobalSymbol, decl->args.size(), FuncType::TYPE_FUNC);
+void ASTTransformer::visit(AST::func_decl& decl) {
+    string fullGlobalSymbol = computeFullSymbol(decl.get_name().getLexeme(), *curUnit);
+    createNewFunc("func." + fullGlobalSymbol, decl.args.size(), FuncType::TYPE_FUNC);
 
-    varPtr name = declareGlobalVar(fullGlobalSymbol, AST::ASTDeclType::FUNCTION);
+    varPtr name = declareGlobalVar(fullGlobalSymbol, CFG::VarType::GLOBAL_FUNC);
     // Defining the function here to allow for recursion
-    defineGlobalVar(fullGlobalSymbol, AST::VarDeclDebugInfo(decl->keyword, decl->getName()));
+    defineGlobalVar(fullGlobalSymbol, AST::VarDeclDebugInfo(decl.keyword, decl.get_name()));
 
     // No need for a endScope, since returning from the function discards the entire callstack
-    auto scopeEdge = beginScope(decl->body->start);
-    declareFuncArgs(decl->args);
-    current->func->block = parseStmtsToBlock(decl->body->statements);
+    auto scopeEdge = beginScope(decl.body->start);
+    declareFuncArgs(decl.args);
+    current->func->block = parseStmtsToBlock(decl.body->statements);
     // Insert scope edge to the start of the function
     current->func->block.stmts.insert(current->func->block.stmts.begin(), scopeEdge);
-    auto func = endFuncDecl(decl->body->end);
+    auto func = endFuncDecl(decl.body->end);
 
     vector<Token> params;
-    for(auto arg : decl->args) params.push_back(arg.name);
-    auto dbg = AST::FuncDeclDebugInfo(decl->keyword, decl->name, params);
+    for (auto& arg : decl.args) params.push_back(arg.name);
+    auto dbg = AST::FuncDeclDebugInfo(decl.keyword, decl.name, params);
 
     func->fnTy = std::make_shared<types::FunctionType>(params.size(), types::getBasicType(types::TypeFlag::ANY), false);
     nodesToReturn = {name, std::make_shared<CFG::FuncDecl>(func, dbg, name->uuid)};
 }
-void ASTTransformer::visitClassDecl(AST::ClassDecl* decl) {
+void ASTTransformer::visit(AST::class_decl& decl) {
     std::shared_ptr<types::ClassType> classTy = std::make_shared<types::ClassType>();
 
-    string fullGlobalSymbol = computeFullSymbol(decl->getName().getLexeme(), curUnitIndex);
+    string fullGlobalSymbol = computeFullSymbol(decl.get_name().getLexeme(), *curUnit);
 
     classTy->name = fullGlobalSymbol;
 
@@ -472,13 +448,11 @@ void ASTTransformer::visitClassDecl(AST::ClassDecl* decl) {
     globalClasses.insert_or_assign(fullGlobalSymbol, currentClass);
     classNodes.insert_or_assign(fullGlobalSymbol, computeClassHierarchy::ClassNode());
 
-    if (decl->inheritedClass) {
-        //decl->inheritedClass is always either a LiteralExpr with an identifier token or a ModuleAccessExpr
-
+    if (decl.superclass) {
         // If a class wants to inherit from a class in another file of the same name, the import has to use an alias, otherwise we get
         // undefined behavior (eg. class a : a)
-        try { // try block because getClassInfoFromExpr can throw
-            auto superclass = getClassInfoFromExpr(decl->inheritedClass);
+        try { // try block because getClassInfo can throw
+            auto superclass = getClassInfo(*decl.superclass);
             // Make the class type aware of the inheritance(copies methods and fields)
             currentClass->inherit(superclass);
             currentClass->classTy->inherit(superclass->classTy);
@@ -490,12 +464,12 @@ void ASTTransformer::visitClassDecl(AST::ClassDecl* decl) {
     }
     // Before compiling any code make the class type aware of its own fields and methods
     // Think of this as a sort of forward declaration
-    for(auto field : decl->fields){
+    for (auto& field : decl.fields){
         // First check if this is a duplicate symbol
         detectDuplicateSymbol(field.field, false ,false);
 
         string str = field.field.getLexeme();
-        str = (field.isPublic ? str : ("priv." + str));
+        str = (field.is_public ? str : ("priv." + str));
         // Can't override symbols
         int idx = currentClass->fields.size();
 
@@ -505,12 +479,12 @@ void ASTTransformer::visitClassDecl(AST::ClassDecl* decl) {
     }
 
     vector<std::shared_ptr<types::FunctionType>> methodTys;
-    for(auto method : decl->methods){
+    for (auto& method : decl.methods){
         // First check if this is a duplicate symbol
-        detectDuplicateSymbol(method.method->getName(), true ,method.overrides);
+        detectDuplicateSymbol(method.method->get_name(), true ,method.overrides);
 
-        string str = method.method->getName().getLexeme();
-        str = (method.isPublic ? str : ("priv." + str));
+        string str = method.method->get_name().getLexeme();
+        str = (method.is_public ? str : ("priv." + str));
 
         // Creates new type for each method(if it's an override then just override the field in classTy)
         auto methodTy = std::make_shared<types::FunctionType>(
@@ -529,11 +503,11 @@ void ASTTransformer::visitClassDecl(AST::ClassDecl* decl) {
 
         classTy->methods.insert_or_assign(str, std::make_pair(methodTy, methodArrIndex));
     }
-    auto ownCtor = decl->getName().getLexeme();
+    auto ownCtor = decl.get_name().getLexeme();
     classTy->ctor = classTy->methods.contains(ownCtor) ? ownCtor : (currentClass->parent ? currentClass->parent->classTy->ctor : "");
 
     // Process the methods after forward declaring the fields
-    processMethods(decl->getName().getLexeme(), decl->methods, methodTys);
+    processMethods(decl.get_name().getLexeme(), decl.methods, methodTys);
 
     // Only pass pointer to where the class is stored if this class inherits
     string paren = "";
@@ -542,14 +516,14 @@ void ASTTransformer::visitClassDecl(AST::ClassDecl* decl) {
     }
 
     // Debug stuff
-    auto dbg = AST::ClassDeclDebugInfo(decl->keyword, decl->name);
+    auto dbg = AST::ClassDeclDebugInfo(decl.keyword, decl.name);
     std::unordered_map<string, AST::MethodDebugInfo> methodsDbg;
-    if(decl->inheritedClass) dbg.colon = decl->colon;
-    for(auto m : decl->methods) {
-        string str = m.method->getName().getLexeme();
-        str = (m.isPublic ? str : ("priv." + str));
+    if(decl.superclass) dbg.colon = decl.colon;
+    for (auto& m : decl.methods) {
+        string str = m.method->get_name().getLexeme();
+        str = (m.is_public ? str : ("priv." + str));
         vector<Token> params;
-        for(auto arg : m.method->args) params.push_back(arg.name);
+        for(auto& arg : m.method->args) params.push_back(arg.name);
         methodsDbg.insert_or_assign(str, AST::MethodDebugInfo(m.override, m.method->keyword, m.method->name, params));
     }
 
@@ -559,22 +533,22 @@ void ASTTransformer::visitClassDecl(AST::ClassDecl* decl) {
     currentClass = nullptr;
 }
 
-void ASTTransformer::visitExprStmt(AST::ExprStmt* stmt) {
+void ASTTransformer::visit(AST::expr_stmt& stmt) {
     auto tmp_antecedents = current->get_stmt();
-    auto tmp = std::make_shared<CFG::ExprStmt>(evalASTExpr(stmt->expr));
+    auto tmp = std::make_shared<CFG::ExprStmt>(evalASTExpr(stmt.expr));
     tmp->antecedents = tmp_antecedents;
     nodesToReturn= { tmp };
     current->add_stmt(tmp);
 }
-void ASTTransformer::visitSpawnStmt(AST::SpawnStmt* stmt){
-    auto call = evalASTExpr(stmt->callExpr);
+void ASTTransformer::visit(AST::spawn_stmt& stmt){
+    auto call = evalASTExpr(stmt.call);
     auto tmp = current->set_antecedents(std::make_shared<CFG::SpawnStmt>(call, call->type == CFG::NodeType::INVOKE,
-                                                      AST::SpawnStmtDebugInfo(stmt->keyword)));
+                                                      AST::SpawnStmtDebugInfo(stmt.keyword)));
     nodesToReturn = {tmp};
 }
-void ASTTransformer::visitBlockStmt(AST::BlockStmt* stmt) {
-    vector<CFG::nodePtr> nodes = {beginScope(stmt->start)};
-    for(auto temp : stmt->statements){
+void ASTTransformer::visit(AST::block_stmt& stmt) {
+    vector<CFG::nodePtr> nodes = {beginScope(stmt.start)};
+    for (auto& temp : stmt.statements){
         vector<CFG::nodePtr> nodesToInsert;
         try{
             nodesToInsert = evalASTStmt(temp);
@@ -583,21 +557,21 @@ void ASTTransformer::visitBlockStmt(AST::BlockStmt* stmt) {
         }
         nodes.insert(nodes.end(), nodesToInsert.begin(), nodesToInsert.end());
     }
-    nodes.push_back(endScope(stmt->end));
+    nodes.push_back(endScope(stmt.end));
     nodesToReturn.insert(nodesToReturn.end(), nodes.begin(), nodes.end());
 }
 
-void ASTTransformer::visitIfStmt(AST::IfStmt* stmt) {
-    auto dbg = AST::IfStmtDebugInfo(stmt->keyword);
-    auto tmpIf = current->set_antecedents(std::make_shared<CFG::IfStmt>(evalASTExpr(stmt->condition),
+void ASTTransformer::visit(AST::if_stmt& stmt) {
+    auto dbg = AST::IfStmtDebugInfo(stmt.keyword);
+    auto tmpIf = current->set_antecedents(std::make_shared<CFG::IfStmt>(evalASTExpr(stmt.condition),
         CFG::Block(), CFG::Block(), dbg));
 
-    tmpIf->thenBlock = parseStmtToBlock(stmt->thenBranch);
+    tmpIf->thenBlock = parseStmtToBlock(stmt.then_branch);
     vector<CFG::nodePtr> antecedents = current->get_stmt();
-    if(stmt->elseBranch){
+    if(stmt.else_branch){
         // get_stmt() above left this empty, but the else branch is entered from the condition too
         current->set_stmt({ tmpIf });
-        tmpIf->elseBlock = parseStmtToBlock(stmt->elseBranch);
+        tmpIf->elseBlock = parseStmtToBlock(stmt.else_branch);
         auto tmp = current->get_stmt();
         antecedents.insert(antecedents.end(), tmp.begin(), tmp.end());
     } else antecedents.push_back(tmpIf);
@@ -605,29 +579,29 @@ void ASTTransformer::visitIfStmt(AST::IfStmt* stmt) {
     current->set_stmt(std::move(antecedents));
     nodesToReturn = { tmpIf };
 }
-void ASTTransformer::visitWhileStmt(AST::WhileStmt* stmt) {
-    auto dbg = AST::WhileStmtDebugInfo(stmt->keyword);
-    auto tmpWhile = current->set_antecedents(std::make_shared<CFG::WhileStmt>(evalASTExpr(stmt->condition), CFG::Block(), dbg));
+void ASTTransformer::visit(AST::while_stmt& stmt) {
+    auto dbg = AST::WhileStmtDebugInfo(stmt.keyword);
+    auto tmpWhile = current->set_antecedents(std::make_shared<CFG::WhileStmt>(evalASTExpr(stmt.condition), CFG::Block(), dbg));
     auto data = current->prep_loop();
-    tmpWhile->loopBody = parseStmtToBlock(stmt->body);
+    tmpWhile->loopBody = parseStmtToBlock(stmt.body);
     auto tmp = current->finish_loop(data);
     tmpWhile->antecedents.insert(tmpWhile->antecedents.end(), tmp.begin(), tmp.end());
 
     current->add_stmt(tmpWhile);
     nodesToReturn = { tmpWhile };
 }
-void ASTTransformer::visitForStmt(AST::ForStmt* stmt) {
+void ASTTransformer::visit(AST::for_stmt& stmt) {
     // Convert for to a while loop with "init" directly above it in a block
-    auto scopeEdge1 = beginScope(stmt->keyword);
+    auto scopeEdge1 = beginScope(stmt.keyword);
     vector<CFG::nodePtr> init;
     // Order of eval is important for types
     // Init can be a single statement(expr statement) or a var decl + var store
-    if(stmt->init) init = evalASTStmt(stmt->init);
-    auto dbg = AST::WhileStmtDebugInfo(stmt->keyword);
-    auto tmpWhile = current->set_antecedents(std::make_shared<CFG::WhileStmt>(stmt->condition ? evalASTExpr(stmt->condition) : nullptr,
-        CFG::Block(), dbg, stmt->increment ? evalASTExpr(stmt->increment) : nullptr));
+    if(stmt.init) init = evalASTStmt(stmt.init);
+    auto dbg = AST::WhileStmtDebugInfo(stmt.keyword);
+    auto tmpWhile = current->set_antecedents(std::make_shared<CFG::WhileStmt>(stmt.condition ? evalASTExpr(stmt.condition) : nullptr,
+        CFG::Block(), dbg, stmt.increment ? evalASTExpr(stmt.increment) : nullptr));
     auto data = current->prep_loop();
-    tmpWhile->loopBody = parseStmtToBlock(stmt->body);
+    tmpWhile->loopBody = parseStmtToBlock(stmt.body);
     auto tmp = current->finish_loop(data);
     tmpWhile->antecedents.insert(tmpWhile->antecedents.end(), tmp.begin(), tmp.end());
     current->add_stmt(tmpWhile);
@@ -637,15 +611,14 @@ void ASTTransformer::visitForStmt(AST::ForStmt* stmt) {
     nodesToReturn.insert(nodesToReturn.end(), init.begin(), init.end());
     // AfterLoopExpr is special field that won't be part of the loop body, but in a basic block by itself
     nodesToReturn.push_back(tmpWhile);
-    nodesToReturn.push_back(endScope(stmt->keyword));
+    nodesToReturn.push_back(endScope(stmt.keyword));
 }
-void ASTTransformer::visitBreakStmt(AST::BreakStmt* stmt) {
-    auto dbg = AST::UncondJmpDebugInfo(stmt->keyword);
-    nodesToReturn = {current->set_antecedents(std::make_shared<CFG::UncondJump>(CFG::JumpType::BREAK, dbg))};
-}
-void ASTTransformer::visitContinueStmt(AST::ContinueStmt* stmt) {
-    auto dbg = AST::UncondJmpDebugInfo(stmt->keyword);
-    nodesToReturn = {current->set_antecedents(std::make_shared<CFG::UncondJump>(CFG::JumpType::CONTINUE, dbg))};
+void ASTTransformer::visit(AST::jump_stmt& stmt) {
+    auto keyword = stmt.keyword.type;
+    auto type = keyword == TokenType::BREAK ? CFG::JumpType::BREAK
+        : keyword == TokenType::CONTINUE ? CFG::JumpType::CONTINUE : CFG::JumpType::ADVANCE;
+    auto dbg = AST::UncondJmpDebugInfo(stmt.keyword);
+    nodesToReturn = {current->set_antecedents(std::make_shared<CFG::UncondJump>(type, dbg))};
 }
 
 vector<std::variant<double, bool, void*, string>> ASTTransformer::getCaseConstants(vector<Token>& constants){
@@ -676,19 +649,19 @@ vector<std::variant<double, bool, void*, string>> ASTTransformer::getCaseConstan
     return converted;
 }
 
-void ASTTransformer::visitSwitchStmt(AST::SwitchStmt* stmt) {
-    auto cond = evalASTExpr(stmt->expr);
+void ASTTransformer::visit(AST::switch_stmt& stmt) {
+    auto cond = evalASTExpr(stmt.expr);
     vector<Token> cases;
-    for(auto _case : stmt->cases) cases.push_back(_case->caseType);
-    auto dbg = AST::SwitchStmtDebugInfo(stmt->keyword, cases);
+    for (auto& _case : stmt.cases) cases.push_back(_case->case_type);
+    auto dbg = AST::SwitchStmtDebugInfo(stmt.keyword, cases);
     // Dont know why it cant infer template args for make_shared
     CFG::SwitchStmt a(cond, {}, {}, -1, false, dbg);
     auto tmpSwitch = current->set_antecedents(std::make_shared<CFG::SwitchStmt>(a));
     current->get_stmt(); // Discard
     int i = 0;
     auto temp_data = current->prep_switch();
-    for(auto _case : stmt->cases){
-        if(_case->caseType.type == TokenType::DEFAULT){
+    for (auto& _case : stmt.cases){
+        if(_case->case_type.type == TokenType::DEFAULT){
             tmpSwitch->defaultCaseBlockNum= i;
         } else {
             for(auto& literal : getCaseConstants(_case->constants)){
@@ -706,26 +679,21 @@ void ASTTransformer::visitSwitchStmt(AST::SwitchStmt* stmt) {
 
     nodesToReturn = {tmpSwitch};
 }
-void ASTTransformer::visitCaseStmt(AST::CaseStmt* _case) {
+void ASTTransformer::visit(AST::case_stmt& _case) {
     //Nothing, everything is handled in visitSwitchStmt
 }
-void ASTTransformer::visitAdvanceStmt(AST::AdvanceStmt* stmt) {
-    auto dbg = AST::UncondJmpDebugInfo(stmt->keyword);
-    nodesToReturn = {current->set_antecedents(std::make_shared<CFG::UncondJump>(CFG::JumpType::ADVANCE, dbg))};
-}
-
-void ASTTransformer::visitReturnStmt(AST::ReturnStmt* stmt) {
+void ASTTransformer::visit(AST::return_stmt& stmt) {
     if (current->type == FuncType::TYPE_SCRIPT) {
-        error(stmt->keyword, "Can't return from top-level code.");
+        error(stmt.keyword, "Can't return from top-level code.");
     }
     else if (current->type == FuncType::TYPE_CONSTRUCTOR) {
-        error(stmt->keyword, "Can't return a value from a constructor.");
+        error(stmt.keyword, "Can't return a value from a constructor.");
     }
     CFG::exprPtr expr = nullptr;
-    if(stmt->expr) expr = evalASTExpr(stmt->expr);
+    if(stmt.expr) expr = evalASTExpr(stmt.expr);
     else expr = std::make_shared<CFG::LiteralExpr>(nullptr, AST::LiteralDebugInfo(Token()));
 
-    auto dbg = AST::ReturnStmtDebugInfo(stmt->keyword);
+    auto dbg = AST::ReturnStmtDebugInfo(stmt.keyword);
 
     auto tmpRet = std::make_shared<CFG::ReturnStmt>(expr, dbg);
     tmpRet->antecedents = std::move(current->get_stmt());
@@ -736,20 +704,20 @@ void ASTTransformer::visitReturnStmt(AST::ReturnStmt* stmt) {
 
 #pragma region Helpers
 // Variables
-// Index of the module imported as 'alias'
-int ASTTransformer::resolveAlias(const Token alias){
-    auto& aliases = units[curUnitIndex].aliases;
+// Module imported as 'alias'
+const AST::ast_module& ASTTransformer::resolveAlias(const Token alias){
+    auto& aliases = curUnit->aliases;
     auto it = aliases.find(alias.getLexeme());
     if (it == aliases.end()) error(alias, "Module alias doesn't exist.");
-    return it->second;
+    return *it->second;
 }
 // Checks if 'symbol' is imported by name
 varPtr ASTTransformer::checkSymbol(const Token symbol){
-    auto& imported = units[curUnitIndex].importedNames;
+    auto& imported = curUnit->imported_names;
     auto dep = imported.find(symbol.getLexeme());
     if (dep == imported.end()) return nullptr;
 
-    string fullSymbol = computeFullSymbol(symbol.getLexeme(), dep->second);
+    string fullSymbol = computeFullSymbol(symbol.getLexeme(), *dep->second);
     if (globals.contains(fullSymbol)) {
         Globalvar& gvar = globals.at(fullSymbol);
         if(!gvar.isDefined){
@@ -763,7 +731,7 @@ varPtr ASTTransformer::checkSymbol(const Token symbol){
 }
 // Given a token and whether the operation is assigning or reading a variable, determines the correct symbol to use
 varPtr ASTTransformer::resolveGlobal(const Token symbol, const bool canAssign){
-    string fullSymbol = computeFullSymbol(symbol.getLexeme(), curUnitIndex);
+    string fullSymbol = computeFullSymbol(symbol.getLexeme(), *curUnit);
     auto it = globals.find(fullSymbol);
     if (canAssign) {
         // Global is in this module
@@ -800,14 +768,8 @@ varPtr ASTTransformer::resolveGlobal(const Token symbol, const bool canAssign){
     return nullptr;
 }
 
-varPtr ASTTransformer::declareGlobalVar(const string& name, const AST::ASTDeclType type){
-    CFG::VarType varty;
-    switch(type){
-        case AST::ASTDeclType::VAR: varty = CFG::VarType::GLOBAL; break;
-        case AST::ASTDeclType::FUNCTION: varty = CFG::VarType::GLOBAL_FUNC; break;
-        case AST::ASTDeclType::CLASS: break; // Unreachable
-    }
-    varPtr var = current->set_antecedents(std::make_shared<CFG::VarDecl>(varty));
+varPtr ASTTransformer::declareGlobalVar(const string& name, CFG::VarType type){
+    varPtr var = current->set_antecedents(std::make_shared<CFG::VarDecl>(type));
     globals.insert_or_assign(name, Globalvar(var));
     return var;
 }
@@ -818,7 +780,7 @@ void ASTTransformer::defineGlobalVar(const string& name, AST::VarDeclDebugInfo d
 }
 
 // Makes sure the compiler is aware that a stack slot is occupied by this local variable
-varPtr ASTTransformer::declareLocalVar(const AST::ASTVar& var) {
+varPtr ASTTransformer::declareLocalVar(const AST::ast_var& var) {
     for(int i = current->locals.size() - 1; i >= 0; i--){
         Local& local = current->locals[i];
         if (local.depth != -1 && local.depth < current->scopeDepth) {
@@ -835,8 +797,8 @@ void ASTTransformer::defineLocalVar(AST::VarDeclDebugInfo dbgInfo){
     current->locals.back().depth = current->scopeDepth;
     current->locals.back().ptr->dbgInfo = dbgInfo;
 }
-varPtr ASTTransformer::addLocal(const AST::ASTVar& var){
-    current->locals.emplace_back(var.name.getLexeme(), -1, var.type == AST::ASTVarType::FREEVAR);
+varPtr ASTTransformer::addLocal(const AST::ast_var& var){
+    current->locals.emplace_back(var.name.getLexeme(), -1, var.type == AST::ast_var_type::FREEVAR);
     Local& local = current->locals.back();
     local.ptr = std::make_shared<CFG::VarDecl>(!local.isUpval ? CFG::VarType::LOCAL : CFG::VarType::FREEVAR);
     return local.ptr;
@@ -989,8 +951,8 @@ std::shared_ptr<CFG::Function> ASTTransformer::endFuncDecl(Token endLoc){
     }
     return func;
 }
-void ASTTransformer::declareFuncArgs(vector<AST::ASTVar>& args){
-    for (AST::ASTVar& var : args) {
+void ASTTransformer::declareFuncArgs(vector<AST::ast_var>& args){
+    for (AST::ast_var& var : args) {
         current->func->args.push_back(declareLocalVar(var));
         defineLocalVar(AST::VarDeclDebugInfo(Token(), var.name));
     }
@@ -1001,26 +963,26 @@ void ASTTransformer::createNewFunc(const string name, const int arity, const Fun
 
 // Classes and methods
 // Class name is for recognizing constructor
-CFG::ClassMethod ASTTransformer::createMethod(AST::FuncDecl* _method, const Token overrideTok, const string className,
+CFG::ClassMethod ASTTransformer::createMethod(AST::func_decl& _method, const Token overrideTok, const string className,
                                               std::shared_ptr<types::FunctionType> fnTy){
 
-    string fullGlobalSymbol = computeFullSymbol(className, curUnitIndex);
+    string fullGlobalSymbol = computeFullSymbol(className, *curUnit);
     FuncType type = FuncType::TYPE_METHOD;
     // Constructors are treated separately, but are still methods
-    if (_method->getName().getLexeme() == className) type = FuncType::TYPE_CONSTRUCTOR;
-    current = new CurrentChunkInfo(current, type,  fullGlobalSymbol + ".method." + _method->getName().getLexeme());
+    if (_method.get_name().getLexeme() == className) type = FuncType::TYPE_CONSTRUCTOR;
+    current = new CurrentChunkInfo(current, type,  fullGlobalSymbol + ".method." + _method.get_name().getLexeme());
     current->func->fnTy = fnTy;
     // No need for a endScope, since returning from the function discards the entire callstack
-    auto scopeEdge = beginScope(_method->body->start);
+    auto scopeEdge = beginScope(_method.body->start);
 
-    declareFuncArgs(_method->args);
-    current->func->block = parseStmtsToBlock(_method->body->statements);
+    declareFuncArgs(_method.args);
+    current->func->block = parseStmtsToBlock(_method.body->statements);
     // Insert the scope edge to the start of the functions
     current->func->block.stmts.insert(current->func->block.stmts.begin(), scopeEdge);
-    auto func = endFuncDecl(_method->body->end);
+    auto func = endFuncDecl(_method.body->end);
     vector<Token> params;
-    for(auto arg : _method->args) params.push_back(arg.name);
-    return CFG::ClassMethod(func, AST::MethodDebugInfo(overrideTok, _method->keyword, _method->name, params));
+    for (auto& arg : _method.args) params.push_back(arg.name);
+    return CFG::ClassMethod(func, AST::MethodDebugInfo(overrideTok, _method.keyword, _method.name, params));
 }
 std::shared_ptr<CFG::InvokeExpr> ASTTransformer::tryConvertToInvoke(CFG::exprPtr callee, vector<CFG::exprPtr>& args,
                                                                     const Token paren1, const Token paren2){
@@ -1031,27 +993,18 @@ std::shared_ptr<CFG::InvokeExpr> ASTTransformer::tryConvertToInvoke(CFG::exprPtr
     }
     return nullptr;
 }
-void ASTTransformer::processMethods(const string className, vector<AST::ClassMethod>& methods,
+void ASTTransformer::processMethods(const string className, vector<AST::class_method>& methods,
                                     vector<std::shared_ptr<types::FunctionType>>& methodTys){
     int i = 0;
-    for(auto method : methods){
-        string str = method.method->getName().getLexeme();
-        str = (method.isPublic ? str : ("priv." + str));
-        auto transformedMethod = createMethod(method.method.get(), method.override, className, methodTys[i]);
+    for (auto& method : methods){
+        string str = method.method->get_name().getLexeme();
+        str = (method.is_public ? str : ("priv." + str));
+        auto transformedMethod = createMethod(*method.method, method.override, className, methodTys[i]);
 
         // If this is an override of a method, it gets the index that the overriden function had
         currentClass->methods.insert_or_assign(str, std::make_pair(transformedMethod, currentClass->classTy->methods[str].second));
         i++;
     }
-}
-
-std::shared_ptr<CFG::InstanceofExpr> ASTTransformer::createInstanceofExpr(CFG::exprPtr lhs, AST::ASTNodePtr rhs,
-                                                                          AST::BinaryExprDebugInfo dbg){
-    if(rhs->type != AST::ASTType::LITERAL && rhs->type != AST::ASTType::MODULE_ACCESS) {
-        error(dbg.op, "Expected class identifier on right side.");
-    }
-    std::shared_ptr<ClassChunkInfo> info = getClassInfoFromExpr(rhs);
-    return std::make_shared<CFG::InstanceofExpr>(lhs, info->mangledName, info->classTy, dbg);
 }
 
 void ASTTransformer::detectDuplicateSymbol(const Token publicName, const bool isMethod, const bool methodOverrides){
@@ -1102,18 +1055,8 @@ std::shared_ptr<CFG::InstGet> ASTTransformer::resolveClassFieldRead(Token name){
     // Accessor doesn't exist in the source code so it doesn't have any debug info
     auto dbg = AST::InstGetDebugInfo(name, Token());
     // If this class containes fieldName, transform fieldname -> this.fieldName
-    if(!res.empty()){
-        auto readThis = readVar(syntheticToken("this"));
-
-        return std::make_shared<CFG::InstGet>(readThis, res, dbg);
-    }
-
-    res = classContainsMethod(fieldName, currentClass);
-    if(!res.empty()){
-        auto readThis = readVar(syntheticToken("this"));
-
-        return std::make_shared<CFG::InstGet>(readThis, res, dbg);
-    }
+    if(res.empty()) res = classContainsMethod(fieldName, currentClass);
+    if(!res.empty()) return std::make_shared<CFG::InstGet>(readVar(syntheticToken("this")), res, dbg);
     return nullptr;
 }
 std::shared_ptr<CFG::InstSet> ASTTransformer::resolveClassFieldStore(const Token name, CFG::exprPtr toStore, const Token op) {
@@ -1137,77 +1080,57 @@ std::shared_ptr<CFG::InstSet> ASTTransformer::resolveClassFieldStore(const Token
     return nullptr;
 }
 
-Globalvar& ASTTransformer::getClassFromExpr(AST::ASTNodePtr expr){
-    return globals.at(getClassInfoFromExpr(expr)->mangledName);
-}
-std::shared_ptr<ClassChunkInfo> ASTTransformer::getClassInfoFromExpr(AST::ASTNodePtr expr){
-    if (expr->type == AST::ASTType::LITERAL) {
-        Token symbol = probeToken(expr);
+std::shared_ptr<ClassChunkInfo> ASTTransformer::getClassInfo(const AST::qualified_name& name){
+    auto& [moduleAlias, symbol] = name;
+    if (!moduleAlias) {
         // First check this module
-        string fullSymbol = computeFullSymbol(symbol.getLexeme(), curUnitIndex);
+        string fullSymbol = computeFullSymbol(symbol.getLexeme(), *curUnit);
         auto it = globalClasses.find(fullSymbol);
         if (it != globalClasses.end()) return it->second;
         // Then check imported names
-        auto& imported = units[curUnitIndex].importedNames;
+        auto& imported = curUnit->imported_names;
         if (auto dep = imported.find(symbol.getLexeme()); dep != imported.end()) {
-            it = globalClasses.find(computeFullSymbol(symbol.getLexeme(), dep->second));
+            it = globalClasses.find(computeFullSymbol(symbol.getLexeme(), *dep->second));
             if (it != globalClasses.end()) return it->second;
         }
         error(symbol, "Class doesn't exist.");
     }
     else {
-        auto moduleExpr = std::static_pointer_cast<AST::ModuleAccessExpr>(expr);
-
-        string fullSymbol = computeFullSymbol(moduleExpr->ident.getLexeme(), resolveAlias(moduleExpr->moduleName));
+        string fullSymbol = computeFullSymbol(symbol.getLexeme(), resolveAlias(*moduleAlias));
         if(globalClasses.contains(fullSymbol)) return globalClasses.at(fullSymbol);
-        error(moduleExpr->ident, fmt::format("Symbol doesn't exist in module '{}'.", moduleExpr->moduleName.getLexeme()));
+        error(symbol, fmt::format("Symbol doesn't exist in module '{}'.", moduleAlias->getLexeme()));
     }
     // Never hit
     return nullptr;
 }
-static bool isLiteralThis(AST::ASTNodePtr ptr){
-    if(ptr->type != AST::ASTType::LITERAL) return false;
-    return probeToken(ptr).type == TokenType::THIS;
-}
+
 
 // Resolve public/private fields when this.field in encountered in code
 static string demangleName(string mangled){
     return mangled.substr(mangled.rfind("."), mangled.size() - mangled.rfind("."));
 }
-std::shared_ptr<CFG::InstGet> ASTTransformer::tryResolveThis(AST::FieldAccessExpr* expr){
-    if(!isLiteralThis(expr->callee)) return nullptr;
-    Token _this = probeToken(expr->callee);
-    Token name = probeToken(expr->field);
+std::shared_ptr<CFG::InstGet> ASTTransformer::tryResolveThis(AST::field_access_expr& expr){
+    if(!AST::is_this(expr.callee)) return nullptr;
+    const Token& name = expr.field;
     string fieldName = name.getLexeme();
-    auto dbg = AST::InstGetDebugInfo(expr->accessor, name);
+    auto dbg = AST::InstGetDebugInfo(expr.accessor, name);
     auto res = classContainsField(fieldName, currentClass);
-    if(!res.empty()){
-        auto readThis = readVar(_this);
-
-        return std::make_shared<CFG::InstGet>(readThis, res, dbg);
-    }
-
-    res = classContainsMethod(fieldName, currentClass);
-    if(!res.empty()){
-        auto readThis = readVar(_this);
-
-        return std::make_shared<CFG::InstGet>(readThis, res, dbg);
-    }
+    if(res.empty()) res = classContainsMethod(fieldName, currentClass);
+    if(!res.empty()) return std::make_shared<CFG::InstGet>(evalASTExpr(expr.callee), res, dbg);
     error(name, fmt::format("Class '{}' doesn't contain this symbol", demangleName(currentClass->mangledName)));
     // Never hit
     return nullptr;
 }
-std::shared_ptr<CFG::InstSet> ASTTransformer::tryResolveThis(AST::SetExpr* expr, CFG::SetType operationTy){
-    if(!isLiteralThis(expr->callee)) return nullptr;
+std::shared_ptr<CFG::InstSet> ASTTransformer::tryResolveThis(AST::set_field_expr& expr){
+    if(!AST::is_this(expr.callee)) return nullptr;
 
-    Token _this = probeToken(expr->callee);
-    Token name = probeToken(expr->field);
+    const Token& name = expr.field;
     string fieldName = name.getLexeme();
     auto res = classContainsField(fieldName, currentClass);
     if(!res.empty()){
-        auto toStore = evalASTExpr(expr->value);
-        auto dbg = AST::InstSetDebugInfo(name, expr->accessor, expr->op);
-        return std::make_shared<CFG::InstSet>(readVar(_this), res, toStore, operationTy, dbg);
+        auto toStore = evalASTExpr(expr.value);
+        auto dbg = AST::InstSetDebugInfo(name, expr.accessor, expr.op);
+        return std::make_shared<CFG::InstSet>(evalASTExpr(expr.callee), res, toStore, set_type(expr.op.type), dbg);
     }
 
     res = classContainsMethod(fieldName, currentClass);
@@ -1228,18 +1151,18 @@ void ASTTransformer::error(const Token token, const string& msg) noexcept(false)
     throw TransformerException();
 }
 void ASTTransformer::error(const string& message) noexcept(false){
-    errHandler.reportUnrecoverableError("System compile error in '" + units[curUnitIndex].file->name + "': \n" + message + "\n");
+    errHandler.reportUnrecoverableError("System compile error in '" + curUnit->file->name + "': \n" + message + "\n");
     hadError = true;
     throw TransformerException();
 }
 
-string ASTTransformer::computeFullSymbol(string symbol, int moduleIndex){
-    return units[moduleIndex].file->name + "." + std::to_string(moduleIndex) + "." + symbol;
+string ASTTransformer::computeFullSymbol(const string& symbol, const AST::ast_module& unit){
+    return unit.name + "." + symbol;
 }
 
-CFG::Block ASTTransformer::parseStmtsToBlock(vector<AST::ASTNodePtr>& stmts){
+CFG::Block ASTTransformer::parseStmtsToBlock(std::span<const AST::ast_node_ptr> stmts){
     CFG::Block block;
-    for(auto stmt : stmts){
+    for (auto& stmt : stmts){
         vector<CFG::nodePtr> stmtVec;
         try {
             stmtVec = evalASTStmt(stmt);
@@ -1274,49 +1197,18 @@ CFG::Block ASTTransformer::parseStmtsToBlock(vector<AST::ASTNodePtr>& stmts){
     }
     return block;
 }
-CFG::Block ASTTransformer::parseStmtToBlock(AST::ASTNodePtr stmt){
-    CFG::Block block;
-    vector<CFG::nodePtr> stmtVec;
-    try {
-        stmtVec = evalASTStmt(stmt);
-    }catch(TransformerException e){
-        //
-    }
-    // Dead code elimination
-    // If a terminator instruction is detected in this block, don't eval anything below it
-    vector<CFG::nodePtr> scopeEdges;
-    for(int i = stmtVec.size()-1; i >= 0; i--){
-        if(stmtVec[i]->type == CFG::NodeType::UNCOND_JMP || stmtVec[i]->type == CFG::NodeType::RETURN){
-            stmtVec.resize(i + 1);
-            block.terminates = true;
-            stmtVec.insert(stmtVec.end(), scopeEdges.rbegin(), scopeEdges.rend());
-            block.stmts.insert(block.stmts.end(), stmtVec.begin(), stmtVec.end());
-            if (stmtVec[i]->type == CFG::NodeType::RETURN) current->set_stmt({});
-            else {
-                auto jmp = std::reinterpret_pointer_cast<CFG::UncondJump>(stmtVec[i]);
-                if (jmp->jmpType == CFG::JumpType::BREAK) current->add_break(stmtVec[i]);
-                else if (jmp->jmpType == CFG::JumpType::CONTINUE) current->add_continue(stmtVec[i]);
-                else if (jmp->jmpType == CFG::JumpType::ADVANCE) current->add_advance(stmtVec[i]);
-            }
-            return block;
-        }else if(stmtVec[i]->type == CFG::NodeType::BLOCK_EDGE){
-            std::shared_ptr<CFG::ScopeEdge> edge = std::reinterpret_pointer_cast<CFG::ScopeEdge>(stmtVec[i]);
-            if(edge->edgeType == CFG::ScopeEdgeType::START) scopeEdges.pop_back();
-            else scopeEdges.push_back(edge);
-        }
-    }
-    block.stmts.insert(block.stmts.end(), stmtVec.begin(), stmtVec.end());
-    return block;
+CFG::Block ASTTransformer::parseStmtToBlock(const AST::ast_node_ptr& stmt){
+    return parseStmtsToBlock({ &stmt, 1 });
 }
-CFG::exprPtr ASTTransformer::evalASTExpr(std::shared_ptr<AST::ASTNode> node){
-    node->accept(this);
+CFG::exprPtr ASTTransformer::evalASTExpr(const AST::ast_node_ptr& node){
+    node->accept(*this);
     auto tmp = returnedExpr;
     // Sanity check
     returnedExpr = nullptr;
     return tmp;
 }
-vector<CFG::nodePtr> ASTTransformer::evalASTStmt(std::shared_ptr<AST::ASTNode> node){
-    node->accept(this);
+vector<CFG::nodePtr> ASTTransformer::evalASTStmt(const AST::ast_node_ptr& node){
+    node->accept(*this);
     auto tmp = nodesToReturn;
     // Sanity check
     nodesToReturn.clear();

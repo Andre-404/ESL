@@ -1,335 +1,115 @@
 #include "closureConverter.h"
-#include <unordered_set>
-#include <iostream>
-#include "../../../Includes/fmt/format.h"
+#include "../../../AST/ast-walker.h"
+#include <algorithm>
 
-using namespace closureConversion;
+using namespace AST;
 
+// 'this' is declared with an identifier token, so the types of the tokens can differ
+static bool same_name(const Token& a, const Token& b) { return a.getLexeme() == b.getLexeme(); }
 
-#pragma region Visitor
-CurrentChunkInfo::CurrentChunkInfo(CurrentChunkInfo* _enclosing){
-    scopeDepth = 0;
-    enclosing = _enclosing;
-}
+namespace {
+    class closure_converter : public ast_walker {
+        struct local {
+            ast_var* var;
+            int depth;
+        };
+        struct function {
+            function* enclosing = nullptr;
+            // 0 at the top level of a module
+            int scope_depth = 0;
+            vector<local> locals;
+            vector<free_var> free_vars;
+        };
+        function* _current = nullptr;
+        free_var_map _free_vars;
 
-ClosureConverter::ClosureConverter() {
-}
-
-std::unordered_map<AST::FuncLiteral*, vector<FreeVariable>> ClosureConverter::generateFreevarMap(vector<AST::ASTModule>& _units){
-    current = new CurrentChunkInfo(nullptr);
-    hadError = false;
-    for (AST::ASTModule& unit : _units) {
-        for (int i = 0; i < unit.stmts.size(); i++) {
-            unit.stmts[i]->accept(this);
+        void begin_scope() { _current->scope_depth++; }
+        void end_scope() {
+            _current->scope_depth--;
+            std::erase_if(_current->locals, [&](auto& local) { return local.depth > _current->scope_depth; });
         }
-    }
-    delete current;
-    return freevarMap;
-}
 
-void ClosureConverter::visitAssignmentExpr(AST::AssignmentExpr* expr) {
-    // First check rhs, then the variable that is being assigned to, this avoids use-before-define
-    expr->value->accept(this);
-    namedVar(expr->name);
-}
-
-void ClosureConverter::visitSetExpr(AST::SetExpr* expr) {
-    switch (expr->accessor.type) {
-        case TokenType::LEFT_BRACKET: {
-            expr->value->accept(this);
-            expr->callee->accept(this);
-            expr->field->accept(this);
-            break;
+        void declare_local(ast_var& var) {
+            // The typed AST pass reports redeclarations
+            for (auto& [other, depth] : _current->locals)
+                if (depth == _current->scope_depth && same_name(other->name, var.name)) return;
+            var.type = ast_var_type::LOCAL;
+            _current->locals.emplace_back(&var, _current->scope_depth);
         }
-        case TokenType::DOT: {
-            //the "." is always followed by a field name as a string, no need to look through it
-            expr->value->accept(this);
-            expr->callee->accept(this);
-            break;
+
+        // Index of the innermost local with the name, -1 if there is none
+        static int resolve_local(const function& func, const Token& name) {
+            for (int i = func.locals.size() - 1; i >= 0; i--)
+                if (same_name(func.locals[i].var->name, name)) return i;
+            return -1;
         }
-    }
-}
+        // Index in the function's free variables, -1 if no enclosing function has a local with the name
+        // Every function in between captures the variable too
+        static int resolve_free_var(function& func, const Token& name) {
+            if (!func.enclosing) return -1;
+            int index = resolve_local(*func.enclosing, name);
+            bool is_local = index != -1;
+            if (is_local) func.enclosing->locals[index].var->type = ast_var_type::FREEVAR;
+            else index = resolve_free_var(*func.enclosing, name);
+            if (index == -1) return -1;
 
-void ClosureConverter::visitConditionalExpr(AST::ConditionalExpr* expr) {
-    expr->condition->accept(this);
-    expr->mhs->accept(this);
-    expr->rhs->accept(this);
-}
-
-void ClosureConverter::visitBinaryExpr(AST::BinaryExpr* expr) {
-    expr->left->accept(this);
-    expr->right->accept(this);
-}
-
-void ClosureConverter::visitUnaryExpr(AST::UnaryExpr* expr) {
-    expr->right->accept(this);
-}
-
-void ClosureConverter::visitArrayLiteralExpr(AST::ArrayLiteralExpr* expr) {
-    for(auto mem : expr->members){
-        mem->accept(this);
-    }
-}
-
-void ClosureConverter::visitCallExpr(AST::CallExpr* expr) {
-    expr->callee->accept(this);
-    for (AST::ASTNodePtr arg : expr->args) {
-        arg->accept(this);
-    }
-}
-
-void ClosureConverter::visitNewExpr(AST::NewExpr* expr){
-    // Expr->call will always be a call
-    for (AST::ASTNodePtr arg : reinterpret_cast<AST::CallExpr*>(expr->call.get())->args) {
-        arg->accept(this);
-    }
-}
-
-void ClosureConverter::visitFieldAccessExpr(AST::FieldAccessExpr* expr) {
-    expr->callee->accept(this);
-
-    if(expr->accessor.type == TokenType::LEFT_BRACKET){
-        expr->field->accept(this);
-    }
-}
-
-void ClosureConverter::visitStructLiteralExpr(AST::StructLiteral* expr) {
-    for (AST::StructEntry entry : expr->fields) {
-        entry.expr->accept(this);
-    }
-}
-
-void ClosureConverter::visitLiteralExpr(AST::LiteralExpr* expr) {
-    switch (expr->token.type) {
-        case TokenType::THIS: {
-            //'this' gets implicitly defined by the compiler
-            namedVar(expr->token);
-            break;
+            auto& vars = func.free_vars;
+            auto it = std::ranges::find_if(vars, [&](auto& var) { return var.index == index && var.is_local == is_local; });
+            if (it != vars.end()) return it - vars.begin();
+            vars.emplace_back(index, is_local, name.getLexeme());
+            return vars.size() - 1;
         }
-        case TokenType::IDENTIFIER: {
-            namedVar(expr->token);
-            break;
+        void use_name(const Token& name) {
+            if (resolve_local(*_current, name) == -1) resolve_free_var(*_current, name);
         }
-    }
-}
 
-void ClosureConverter::visitFuncLiteral(AST::FuncLiteral* expr) {
-    current = new CurrentChunkInfo(current);
-    //no need for a endScope, since returning from the function discards the entire CurrentChunkInfo
-    beginScope();
-    // Args defined as locals, if some closure accesses them, they are turned into an upvalue
-    for (AST::ASTVar& var : expr->args) {
-        declareLocalVar(var);
-    }
-    for(auto stmt : expr->body->statements){
-        stmt->accept(this);
-    }
-    auto temp = current->enclosing;
-    freevarMap[expr] = current->freeVars;
-    delete current;
-    current = temp;
-}
-
-void ClosureConverter::visitModuleAccessExpr(AST::ModuleAccessExpr* expr) {}
-
-// This shouldn't ever be visited as every macro should be expanded before compilation
-// TODO: add error
-void ClosureConverter::visitMacroExpr(AST::MacroExpr* expr) {}
-
-
-void ClosureConverter::visitVarDecl(AST::VarDecl* decl) {
-    if(current->scopeDepth == 0){
-        declareGlobalVar(decl->var);
-    }else declareLocalVar(decl->var);
-    if (decl->value != nullptr) {
-        decl->value->accept(this);
-    }
-}
-
-void ClosureConverter::visitFuncDecl(AST::FuncDecl* decl) {
-    current = new CurrentChunkInfo(current);
-    //no need for a endScope, since returning from the function discards CurrentChunkInfo
-    beginScope();
-    // Args defined as locals, if some closure accesses them, they are turned into an upvalue
-    for (AST::ASTVar& var : decl->args) {
-        declareLocalVar(var);
-    }
-    for(auto stmt : decl->body->statements){
-        stmt->accept(this);
-    }
-    auto temp = current->enclosing;
-    delete current;
-    current = temp;
-}
-
-void ClosureConverter::visitClassDecl(AST::ClassDecl* decl) {
-    // Only need to check the methods for possible closures
-    for (auto& _method : decl->methods) {
-        _method.method->accept(this);
-    }
-}
-
-void ClosureConverter::visitExprStmt(AST::ExprStmt* stmt) {
-    stmt->expr->accept(this);
-}
-
-void ClosureConverter::visitSpawnStmt(AST::SpawnStmt* stmt){
-    stmt->callExpr->accept(this);
-}
-
-void ClosureConverter::visitBlockStmt(AST::BlockStmt* stmt) {
-    beginScope();
-    for (AST::ASTNodePtr node : stmt->statements) {
-        node->accept(this);
-    }
-    endScope();
-}
-
-void ClosureConverter::visitIfStmt(AST::IfStmt* stmt) {
-    stmt->condition->accept(this);
-    stmt->thenBranch->accept(this);
-    // Else branch is optional
-    if (stmt->elseBranch) stmt->elseBranch->accept(this);
-
-}
-
-void ClosureConverter::visitWhileStmt(AST::WhileStmt* stmt) {
-    stmt->condition->accept(this);
-    stmt->body->accept(this);
-}
-
-void ClosureConverter::visitForStmt(AST::ForStmt* stmt) {
-    // Wrap this in a scope so if there is a var declaration in the initialization it's scoped to the loop
-    beginScope();
-    if (stmt->init != nullptr) stmt->init->accept(this);
-    if (stmt->condition != nullptr) {
-        stmt->condition->accept(this);
-    }
-    stmt->body->accept(this);
-    if(stmt->increment != nullptr) stmt->increment->accept(this);
-    endScope();
-}
-
-void ClosureConverter::visitBreakStmt(AST::BreakStmt* stmt) {}
-
-void ClosureConverter::visitContinueStmt(AST::ContinueStmt* stmt) {}
-
-void ClosureConverter::visitSwitchStmt(AST::SwitchStmt* stmt) {
-    stmt->expr->accept(this);
-    for (const std::shared_ptr<AST::CaseStmt>& _case : stmt->cases) {
-        _case->accept(this);
-    }
-}
-
-void ClosureConverter::visitCaseStmt(AST::CaseStmt* stmt) {
-    for (AST::ASTNodePtr caseStmt : stmt->stmts) {
-        caseStmt->accept(this);
-    }
-}
-
-void ClosureConverter::visitAdvanceStmt(AST::AdvanceStmt* stmt) {}
-
-void ClosureConverter::visitReturnStmt(AST::ReturnStmt* stmt) {
-    if (stmt->expr != nullptr) stmt->expr->accept(this);
-}
-#pragma endregion
-
-#pragma region helpers
-
-// If a local is found to be accessed by a closure, it's turned into a local freevar
-void ClosureConverter::namedVar(Token token) {
-    int arg = resolveLocal(token);
-    if(arg == -1) resolveFreeVar(current, token);
-}
-
-void ClosureConverter::declareGlobalVar(AST::ASTVar& var) {
-    var.type = AST::ASTVarType::GLOBAL;
-}
-
-// Makes sure the compiler is aware that a stack slot is occupied by this local variable
-void ClosureConverter::declareLocalVar(AST::ASTVar& var) {
-    for (int i = current->locals.size() - 1; i >= 0; i--) {
-        Local* local = &current->locals[i];
-        if (local->depth < current->scopeDepth) {
-            break;
+        vector<free_var> walk_function(vector<ast_var>& args, block_stmt& body) {
+            function func { .enclosing = _current, .scope_depth = 1 };
+            _current = &func;
+            for (auto& arg : args) declare_local(arg);
+            walk(body.statements);
+            _current = func.enclosing;
+            return std::move(func.free_vars);
         }
-        string str = var.name.getLexeme();
-        if (str.compare(local->var->name.getLexeme()) == 0) {
-            hadError = true;
-            return;
+    public:
+        free_var_map run(vector<ast_module_ptr>& modules) {
+            function top_level;
+            _current = &top_level;
+            for (auto& module : modules) walk(module->stmts);
+            return std::move(_free_vars);
         }
-    }
-    addLocal(var);
-}
 
-void ClosureConverter::addLocal(AST::ASTVar& var) {
-    var.type = AST::ASTVarType::LOCAL;
-    current->locals.emplace_back();
-    Local* local = &current->locals.back();
-    local->var = &var;
-    local->depth = current->scopeDepth;
-}
-
-void ClosureConverter::beginScope() {
-    current->scopeDepth++;
-}
-
-void ClosureConverter::endScope() {
-    current->scopeDepth--;// First lower the scope, the check for every var that is deeper than the current scope
-    while (current->locals.size() > 0 && current->locals.back().depth > current->scopeDepth) {
-        current->locals.pop_back();
-    }
-}
-
-int ClosureConverter::resolveLocal(CurrentChunkInfo* func, Token name) {
-    // Checks to see if there is a local variable with a provided name, if there is return the index of the stack slot of the var
-    for (int i = func->locals.size() - 1; i >= 0; i--) {
-        Local* local = &func->locals[i];
-        string str = name.getLexeme();
-        if (str.compare(local->var->name.getLexeme()) == 0) {
-            return i;
+        void visit(assignment_expr& expr) override {
+            walk(expr.value);
+            use_name(expr.name);
         }
-    }
-
-    return -1;
-}
-
-int ClosureConverter::resolveLocal(Token name) {
-    return resolveLocal(current, name);
-}
-
-int ClosureConverter::resolveFreeVar(CurrentChunkInfo* func, Token name) {
-    if (func->enclosing == nullptr) return -1;
-
-    // First tries to find a local var in the enclosing function
-    int local = resolveLocal(func->enclosing, name);
-    // If found, mark it as a freevar(allocated on heap instead of stack) and add it to "func"
-    if (local != -1) {
-        return addFreeVar(func, local, true, name.getLexeme());
-    }
-    // If a local isn't found, try finding a freevar in the enclosing function that matches the name
-    int upvalue = resolveFreeVar(func->enclosing, name);
-    // If found add it to the func-s list of freevars
-    if (upvalue != -1) {
-        return addFreeVar(func, upvalue, false, name.getLexeme());
-    }
-
-    return -1;
-}
-
-int ClosureConverter::addFreeVar(CurrentChunkInfo* func, const int index, const bool isLocal, const string& name) {
-    // First check if this freevar/local has already been captured by this function
-    for (int i = 0; i < func->freeVars.size(); i++) {
-        FreeVariable* upval = &func->freeVars[i];
-        if (upval->index == index && upval->isLocal == isLocal) {
-            return i;
+        void visit(name_expr& expr) override {
+            // Names from other modules are globals
+            if (!expr.name.module) use_name(expr.name.ident);
         }
-    }
-    // Record the freevar in this function, this could be a freevar that's directly used by this function,
-    // or this function could be acting as the middle man to bring a freevar from an enclosing function to a lambda inside it
-    func->freeVars.emplace_back(index, isLocal, name);
-    // If the recorded value is a local in the enclosing function, mark it as a freevar
-    if(isLocal) func->enclosing->locals[index].var->type = AST::ASTVarType::FREEVAR;
-    return func->freeVars.size() - 1;
+        void visit(func_literal& expr) override { _free_vars[&expr] = walk_function(expr.args, *expr.body); }
+
+        void visit(var_decl& decl) override {
+            if (_current->scope_depth == 0) decl.var.type = ast_var_type::GLOBAL;
+            else declare_local(decl.var);
+            walk(decl.value);
+        }
+        void visit(func_decl& decl) override { walk_function(decl.args, *decl.body); }
+
+        void visit(block_stmt& stmt) override {
+            begin_scope();
+            walk(stmt.statements);
+            end_scope();
+        }
+        void visit(for_stmt& stmt) override {
+            // The init's variable is scoped to the loop
+            begin_scope();
+            ast_walker::visit(stmt);
+            end_scope();
+        }
+    };
 }
-#pragma endregion
+
+free_var_map AST::find_free_vars(vector<ast_module_ptr>& modules) {
+    return closure_converter().run(modules);
+}

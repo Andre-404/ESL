@@ -1,7 +1,7 @@
 #include <iostream>
 #include <filesystem>
 #include "ErrorHandling/errorHandler.h"
-#include "Parsing/parser.h"
+#include "Parsing/modules.h"
 #include "Codegen/compiler.h"
 #include "Runtime/JIT/JIT.h"
 #include "llvm/Support/TargetSelect.h"
@@ -55,21 +55,16 @@ int main(int argc, char* argv[]) {
     windowsSetTerminalProcessing();
 #endif
     errorHandler::ErrorHandler handler;
-    AST::Parser parser(handler);
-
-    vector<AST::ASTModule> ASTmodules = parser.parse(path);
-    AST::ASTVerifier verifier(handler);
-    verifier.process(ASTmodules);
+    vector<AST::ast_module_ptr> ASTmodules = AST::parse_modules(path, handler);
+    AST::verify(ASTmodules, handler);
     if(handler.hasErrors()){
         handler.displayErrors();
         exit(64);
     }
-    AST::ASTOptimizer optimizer(handler);
-    optimizer.process(ASTmodules);
+    AST::remove_dead_code(ASTmodules);
 
-    closureConversion::ClosureConverter finder;
     passes::typedASTParser::ASTTransformer transformer(ASTmodules, handler);
-    auto res = transformer.run(finder.generateFreevarMap(ASTmodules));
+    auto res = transformer.run(AST::find_free_vars(ASTmodules));
     if(handler.hasErrors()){
         handler.displayErrors();
         exit(64);

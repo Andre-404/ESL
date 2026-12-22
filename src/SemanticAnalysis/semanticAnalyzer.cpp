@@ -1,11 +1,20 @@
 #include "semanticAnalyzer.h"
 #include <iostream>
 #include <algorithm>
+#include <unordered_set>
 #include "../Includes/fmt/format.h"
-#include "../Codegen/Passes/AST/closureConverter.h"
 #include "../ErrorHandling/errorHandler.h"
 
 using namespace SemanticAnalysis;
+
+// Semantic token type of a declared name
+static string declTokenType(AST::ast_type type) {
+    switch(type){
+        case AST::ast_type::FUNC: return "function";
+        case AST::ast_type::CLASS: return "class";
+        default: return "variable";
+    }
+}
 
 
 CurrentChunkInfo::CurrentChunkInfo(CurrentChunkInfo* _enclosing, FuncType _type) : enclosing(_enclosing), type(_type) {
@@ -26,38 +35,35 @@ SemanticAnalyzer::SemanticAnalyzer() {
     current = new CurrentChunkInfo(nullptr, FuncType::TYPE_SCRIPT);
     currentClass = nullptr;
     curUnit = nullptr;
-    curUnitIndex = 0;
     curGlobalIndex = 0;
     generateSemanticTokens = false;
 }
 
-string SemanticAnalyzer::highlight(vector<AST::ASTModule> &_units, AST::ASTModule* unitToHighlight, unordered_map<string, std::unique_ptr<AST::Macro>>& macros){
+string SemanticAnalyzer::highlight(vector<AST::ast_module_ptr> &_units, AST::ast_module* unitToHighlight, const AST::macro_table& macros){
     units = _units;
-    for (AST::ASTModule& unit : units) {
-        if(&unit == unitToHighlight) generateSemanticTokens = true;
-        curUnit = &unit;
+    for (auto& unit : units) {
+        if(unit.get() == unitToHighlight) generateSemanticTokens = true;
+        curUnit = unit.get();
 
-        for (const auto decl : unit.topDeclarations) {
-            globals.emplace_back(decl->getName(), decl->getType());
+        for (auto& decl : unit->top_declarations) {
+            globals.emplace_back(decl->get_name(), decl->type);
         }
-        for (int i = 0; i < unit.stmts.size(); i++) {
+        for (int i = 0; i < unit->stmts.size(); i++) {
             //doing this here so that even if a error is detected, we go on and possibly catch other(valid) errors
             try {
-                unit.stmts[i]->accept(this);
+                unit->stmts[i]->accept(*this);
             }
             catch (SemanticAnalyzerException e) {
                 // Do nothing, only used for unwinding the stack
             }
         }
         curGlobalIndex = globals.size();
-        curUnitIndex++;
     }
-    for(auto& it : macros){
-        createSemanticToken(it.second->name, "macro", {"declaration"});
-        for(int i = 0; i < it.second->matchers.size(); i++){
-            auto& matcher = it.second->matchers[i];
-            auto& transcriber = it.second->transcribers[i];
-            auto pattern = matcher.getPattern();
+    for(auto& [_, macro] : macros){
+        createSemanticToken(macro.name, "macro", {"declaration"});
+        for(auto& rule : macro.rules){
+            auto& transcriber = rule.body;
+            auto& pattern = rule.pattern.tokens();
             std::unordered_set<string> params;
 
             for(int j = 0; j < pattern.size(); j++){
@@ -82,25 +88,24 @@ string SemanticAnalyzer::highlight(vector<AST::ASTModule> &_units, AST::ASTModul
     return final;
 }
 
-string SemanticAnalyzer::generateDiagnostics(vector<AST::ASTModule> &_units){
+string SemanticAnalyzer::generateDiagnostics(vector<AST::ast_module_ptr> &_units){
     units = _units;
     vector<string> previousErrors;
-    for (AST::ASTModule &unit: units) {
-        curUnit = &unit;
-        for (const auto decl: unit.topDeclarations) {
-            globals.emplace_back(decl->getName(), decl->getType());
+    for (auto& unit : units) {
+        curUnit = unit.get();
+        for (auto& decl : unit->top_declarations) {
+            globals.emplace_back(decl->get_name(), decl->type);
         }
-        for (int i = 0; i < unit.stmts.size(); i++) {
+        for (int i = 0; i < unit->stmts.size(); i++) {
             //doing this here so that even if a error is detected, we go on and possibly catch other(valid) errors
             try {
-                unit.stmts[i]->accept(this);
+                unit->stmts[i]->accept(*this);
             }
             catch (SemanticAnalyzerException e) {
                 // Do nothing, only used for unwinding the stack
             }
         }
         curGlobalIndex = globals.size();
-        curUnitIndex++;
     }
     string final = "[";
     for(auto& str : previousErrors) final += str + ",";
@@ -113,53 +118,37 @@ string SemanticAnalyzer::generateDiagnostics(vector<AST::ASTModule> &_units){
     return final;
 }
 
-static Token probeToken(AST::ASTNodePtr ptr){
-    AST::ASTProbe p;
-    ptr->accept(&p);
-    return p.getProbedToken();
-}
-
-static bool isLiteralThis(AST::ASTNodePtr ptr){
-    if(ptr->type != AST::ASTType::LITERAL) return false;
-    return probeToken(ptr).type == TokenType::THIS;
-}
-
-void SemanticAnalyzer::visitAssignmentExpr(AST::AssignmentExpr* expr) {
+void SemanticAnalyzer::visit(AST::assignment_expr& expr) {
     //rhs of the expression is on the top of the stack and stays there, since assignment is an expression
-    expr->value->accept(this);
-    namedVar(expr->name, true);
+    expr.value->accept(*this);
+    namedVar(expr.name, true);
 }
 
-void SemanticAnalyzer::visitSetExpr(AST::SetExpr* expr) {
-    if(expr->accessor.type == TokenType::LEFT_BRACKET){
-        // Allows for things like object["field" + "name"]
-        expr->value->accept(this);
-        expr->callee->accept(this);
-        expr->field->accept(this);
-        return;
-    }
+void SemanticAnalyzer::visit(AST::set_field_expr& expr) {
     if(resolveThis(expr)) return;
-    // The "." is always followed by a field name as a string, emitting a constant speeds things up and avoids unnecessary stack manipulation
-    expr->value->accept(this);
-    expr->callee->accept(this);
-    createSemanticToken(probeToken(expr->field), "property");
+    expr.value->accept(*this);
+    expr.callee->accept(*this);
+    createSemanticToken(expr.field, "property");
 }
 
-void SemanticAnalyzer::visitConditionalExpr(AST::ConditionalExpr* expr) {
+void SemanticAnalyzer::visit(AST::set_index_expr& expr) {
+    // Allows for things like object["field" + "name"]
+    expr.value->accept(*this);
+    expr.callee->accept(*this);
+    expr.index->accept(*this);
+}
+
+void SemanticAnalyzer::visit(AST::conditional_expr& expr) {
     //compile condition and emit a jump over then branch if the condition is false
-    expr->condition->accept(this);
-    expr->mhs->accept(this);
-    if (expr->rhs) expr->rhs->accept(this);
+    expr.condition->accept(*this);
+    expr.mhs->accept(*this);
+    if (expr.rhs) expr.rhs->accept(*this);
 }
 
-void SemanticAnalyzer::visitBinaryExpr(AST::BinaryExpr* expr) {
-    expr->left->accept(this);
+void SemanticAnalyzer::visit(AST::binary_expr& expr) {
+    expr.left->accept(*this);
     uint8_t op = 0;
-    switch (expr->op.type) {
-        case TokenType::IS:{
-            getClassFromExpr(expr->right);
-            return;
-        }
+    switch (expr.op.type) {
         case TokenType::OR:
         case TokenType::AND:
         //take in double or string(in case of add)
@@ -181,16 +170,21 @@ void SemanticAnalyzer::visitBinaryExpr(AST::BinaryExpr* expr) {
         case TokenType::GREATER_EQUAL:
         case TokenType::LESS:
         case TokenType::LESS_EQUAL:
-        default: error(expr->op, "Unrecognized token in binary expression.");
+        default: error(expr.op, "Unrecognized token in binary expression.");
     }
-    expr->right->accept(this);
+    expr.right->accept(*this);
 }
 
-void SemanticAnalyzer::visitUnaryExpr(AST::UnaryExpr* expr) {
-    if (expr->op.type == TokenType::INCREMENT || expr->op.type == TokenType::DECREMENT) {
+void SemanticAnalyzer::visit(AST::instanceof_expr& expr) {
+    expr.value->accept(*this);
+    getClass(expr.class_name);
+}
+
+void SemanticAnalyzer::visit(AST::unary_expr& expr) {
+    if (expr.op.type == TokenType::INCREMENT || expr.op.type == TokenType::DECREMENT) {
         int arg = -1;
-        if (expr->right->type == AST::ASTType::LITERAL) {
-            Token token = probeToken(expr->right);
+        if (auto name = AST::as<AST::name_expr>(expr.right); name && !name->name.module) {
+            Token token = name->name.ident;
             arg = resolveLocal(token);
             if (arg != -1) {
                 createSemanticToken(token, "variable", {"local"});
@@ -202,106 +196,82 @@ void SemanticAnalyzer::visitUnaryExpr(AST::UnaryExpr* expr) {
             }
             else if((arg = resolveGlobal(token, true)) != -1){
                 if(arg == -2) error(token, fmt::format("Trying to access variable '{}' before it's initialized.", token.getLexeme()));
-                else{
-                    auto var = globals[arg];
-                    string type;
-                    switch(var.type){
-                        case GlobalvarType::FUNCTION: type = "function"; break;
-                        case GlobalvarType::CLASS: type = "class"; break;
-                        case GlobalvarType::VARIABLE: type = "variable"; break;
-                        default: type = "";
-                    }
-                    createSemanticToken(token, type, {});
-                }
+                else createSemanticToken(token, declTokenType(globals[arg].type), {});
             }
             else error(token, fmt::format("Variable '{}' isn't declared.", token.getLexeme()));
         }
-        else if (expr->right->type == AST::ASTType::FIELD_ACCESS) {
-            // If a field is being incremented, compile the object, and then if it's not a dot access also compile the field
-            auto left = std::static_pointer_cast<AST::FieldAccessExpr>(expr->right);
-            left->callee->accept(this);
-
-            if (left->accessor.type == TokenType::DOT) {
-                // Little check to see if field access is to 'this', in which case the correct(public/private) name must be chosen
-                if(isLiteralThis(left->callee)){
-                    Token name = probeToken(left->field);
-                    string res = resolveClassField(name, true);
-                    if(res != "") {
-                        createSemanticToken(name, currentClass->fields[res] ? "method" : "property", {});
-                    }
+        else if (auto left = AST::as<AST::field_access_expr>(expr.right)) {
+            left->callee->accept(*this);
+            // Little check to see if field access is to 'this', in which case the correct(public/private) name must be chosen
+            if(AST::is_this(left->callee)){
+                string res = resolveClassField(left->field, true);
+                if(res != "") {
+                    createSemanticToken(left->field, currentClass->fields[res] ? "method" : "property", {});
                 }
-                else createSemanticToken(probeToken(left->field), "property", {});
             }
-            else {
-                left->field->accept(this);
-            }
+            else createSemanticToken(left->field, "property", {});
         }
-        else error(expr->op, "Left side is not incrementable.");
+        else if (AST::as<AST::index_expr>(expr.right)) expr.right->accept(*this);
+        else error(expr.op, "Left side is not incrementable.");
         return;
     }
-    expr->right->accept(this);
+    expr.right->accept(*this);
 }
 
-void SemanticAnalyzer::visitArrayLiteralExpr(AST::ArrayLiteralExpr* expr) {
-    for(auto mem : expr->members){
-        mem->accept(this);
+void SemanticAnalyzer::visit(AST::array_literal_expr& expr) {
+    for (auto& mem : expr.members){
+        mem->accept(*this);
     }
 }
 
-void SemanticAnalyzer::visitCallExpr(AST::CallExpr* expr) {
+void SemanticAnalyzer::visit(AST::call_expr& expr) {
     // Invoking is field access + call, when the compiler recognizes this pattern it optimizes
     if (invoke(expr)) return;
-    if(expr->callee->type == AST::ASTType::LITERAL){
-        Token token = probeToken(expr->callee);
-        createSemanticToken(token, "function");
-    }else expr->callee->accept(this);
-    for (AST::ASTNodePtr arg : expr->args) {
-        arg->accept(this);
+    if(auto name = AST::as<AST::name_expr>(expr.callee); name && !name->name.module){
+        createSemanticToken(name->name.ident, "function");
+    }else expr.callee->accept(*this);
+    for (auto& arg : expr.args) {
+        arg->accept(*this);
     }
 }
 
-void SemanticAnalyzer::visitNewExpr(AST::NewExpr* expr){
-    getClassFromExpr(expr->call->callee);
+void SemanticAnalyzer::visit(AST::new_expr& expr){
+    getClass(expr.class_name);
 
-    for (AST::ASTNodePtr arg : expr->call->args) {
-        arg->accept(this);
+    for (auto& arg : expr.args) {
+        arg->accept(*this);
     }
 }
 
-void SemanticAnalyzer::visitFieldAccessExpr(AST::FieldAccessExpr* expr) {
-    //array[index] or object["propertyAsString"]
-    if(expr->accessor.type == TokenType::LEFT_BRACKET){
-        expr->callee->accept(this);
-        expr->field->accept(this);
-        return;
-    }
-
+void SemanticAnalyzer::visit(AST::field_access_expr& expr) {
     if(resolveThis(expr)) return;
-    expr->callee->accept(this);
-    createSemanticToken(probeToken(expr->field), "property");
+    expr.callee->accept(*this);
+    createSemanticToken(expr.field, "property");
 }
 
-void SemanticAnalyzer::visitStructLiteralExpr(AST::StructLiteral* expr) {
+void SemanticAnalyzer::visit(AST::index_expr& expr) {
+    //array[index] or object["propertyAsString"]
+    expr.callee->accept(*this);
+    expr.index->accept(*this);
+}
+
+void SemanticAnalyzer::visit(AST::struct_literal& expr) {
     //for each field, compile it and get the constant of the field name
-    for (AST::StructEntry entry : expr->fields) {
-        entry.expr->accept(this);
+    for (auto& entry : expr.fields) {
+        entry.expr->accept(*this);
     }
 }
 
-void SemanticAnalyzer::visitLiteralExpr(AST::LiteralExpr* expr) {
-    switch (expr->token.type) {
-        case TokenType::IDENTIFIER: {
-            namedVar(expr->token, false);
-            break;
-        }
-        case TokenType::THIS:{
-            if (currentClass == nullptr) error(expr->token, "Can't use keyword 'this' outside of a class.");
-            return;
-        }
-    }
+void SemanticAnalyzer::visit(AST::literal_expr& expr) {}
+
+void SemanticAnalyzer::visit(AST::name_expr& expr) {
+    auto& [module, ident] = expr.name;
+    if (module) resolveModuleVariable(*module, ident);
+    else if (ident.type != TokenType::THIS) namedVar(ident, false);
+    else if (currentClass == nullptr) error(ident, "Can't use keyword 'this' outside of a class.");
 }
 
-void SemanticAnalyzer::visitFuncLiteral(AST::FuncLiteral* expr) {
+void SemanticAnalyzer::visit(AST::func_literal& expr) {
     //creating a new compilerInfo sets us up with a clean slate for writing bytecode, the enclosing functions info
     //is stored in parserCurrent->enclosing
     current = new CurrentChunkInfo(current, FuncType::TYPE_FUNC);
@@ -309,13 +279,13 @@ void SemanticAnalyzer::visitFuncLiteral(AST::FuncLiteral* expr) {
     beginScope();
     //we define the args as locals, when the function is called, the args will be sitting on the stack in order
     //we just assign those positions to each arg
-    for (AST::ASTVar& var : expr->args) {
+    for (AST::ast_var& var : expr.args) {
         declareLocalVar(var, true);
         defineLocalVar();
     }
-    for(auto stmt : expr->body->statements){
+    for (auto& stmt : expr.body->statements){
         try {
-            stmt->accept(this);
+            stmt->accept(*this);
         }catch(SemanticAnalyzerException e){
 
         }
@@ -325,30 +295,26 @@ void SemanticAnalyzer::visitFuncLiteral(AST::FuncLiteral* expr) {
     current = temp;
 }
 
-void SemanticAnalyzer::visitModuleAccessExpr(AST::ModuleAccessExpr* expr) {
-    resolveModuleVariable(expr->moduleName, expr->ident);
+void SemanticAnalyzer::visit(AST::macro_expr& expr) {
+    createSemanticToken(expr.macro_name, "macro");
 }
 
-void SemanticAnalyzer::visitMacroExpr(AST::MacroExpr* expr) {
-    createSemanticToken(expr->macroName, "macro");
-}
-
-void SemanticAnalyzer::visitVarDecl(AST::VarDecl* decl) {
+void SemanticAnalyzer::visit(AST::var_decl& decl) {
     uint16_t global;
     if(current->scopeDepth == 0){
-        global = declareGlobalVar(decl->var.name);
-    }else declareLocalVar(decl->var, false);
+        global = declareGlobalVar(decl.var.name);
+    }else declareLocalVar(decl.var, false);
     // Compile the right side of the declaration, if there is no right side, the variable is initialized as nil
-    if (decl->value != nullptr) decl->value->accept(this);
+    if (decl.value != nullptr) decl.value->accept(*this);
     if(current->scopeDepth == 0){
-        defineGlobalVar(global, decl->var.name);
+        defineGlobalVar(global, decl.var.name);
     }else defineLocalVar();
 }
 
-void SemanticAnalyzer::visitFuncDecl(AST::FuncDecl* decl) {
-    uint16_t index = declareGlobalVar(decl->getName());
+void SemanticAnalyzer::visit(AST::func_decl& decl) {
+    uint16_t index = declareGlobalVar(decl.get_name());
     // Defining the function here to allow for recursion
-    defineGlobalVar(index, decl->getName());
+    defineGlobalVar(index, decl.get_name());
     //creating a new compilerInfo sets us up with a clean slate for writing bytecode, the enclosing functions info
     //is stored in parserCurrent->enclosing
     current = new CurrentChunkInfo(current, FuncType::TYPE_FUNC);
@@ -356,13 +322,13 @@ void SemanticAnalyzer::visitFuncDecl(AST::FuncDecl* decl) {
     beginScope();
     //we define the args as locals, when the function is called, the args will be sitting on the stack in order
     //we just assign those positions to each arg
-    for (AST::ASTVar& var : decl->args) {
+    for (AST::ast_var& var : decl.args) {
         declareLocalVar(var, true);
         defineLocalVar();
     }
-    for(auto stmt : decl->body->statements){
+    for (auto& stmt : decl.body->statements){
         try {
-            stmt->accept(this);
+            stmt->accept(*this);
         }catch(SemanticAnalyzerException e){
 
         }
@@ -372,18 +338,18 @@ void SemanticAnalyzer::visitFuncDecl(AST::FuncDecl* decl) {
     current = temp;
 }
 
-void SemanticAnalyzer::visitClassDecl(AST::ClassDecl* decl) {
-    Token className = decl->getName();
+void SemanticAnalyzer::visit(AST::class_decl& decl) {
+    Token className = decl.get_name();
     uInt16 index = declareGlobalVar(className);
 
     currentClass = std::make_shared<ClassChunkInfo>(className);
 
-    if (decl->inheritedClass) {
-        // getClassFromExpr returns the class chunk for this
+    if (decl.superclass) {
+        // getClass returns the class chunk for this
         // Allows semantic analyzer to determine which variables are class properties
         // Use try block since this shouldn't throw out of the whole class definition
         try {
-            auto superclass = getClassFromExpr(decl->inheritedClass);
+            auto superclass = getClass(*decl.superclass);
             if (superclass) currentClass->fields = superclass->fields;
             currentClass->superclass = superclass;
         }catch(SemanticAnalyzerException& e){
@@ -392,44 +358,44 @@ void SemanticAnalyzer::visitClassDecl(AST::ClassDecl* decl) {
     }
 
     // Put field and method names into the class
-    for(auto& field : decl->fields){
-        currentClass->fields.insert_or_assign((field.isPublic ? "" : "!") + field.field.getLexeme(), false);
+    for (auto& field : decl.fields){
+        currentClass->fields.insert_or_assign((field.is_public ? "" : "!") + field.field.getLexeme(), false);
         createSemanticToken(field.field, "property");
     }
     // First put the method names into the class, then compiled the methods later to be able to correctly detect the methods when
     // resolveClassField is called
-    for(auto& method : decl->methods){
-        currentClass->fields.insert_or_assign((method.isPublic ? "" : "!") + method.method->getName().getLexeme(), true);
-        createSemanticToken(method.method->getName(), "method");
+    for (auto& method : decl.methods){
+        currentClass->fields.insert_or_assign((method.is_public ? "" : "!") + method.method->get_name().getLexeme(), true);
+        createSemanticToken(method.method->get_name(), "method");
     }
 
     // Define the class here, so that it can be called inside its own methods
     // Defining after inheriting so that a class can't be used as its own parent
     defineGlobalVar(index, className);
-    // Assigning at compile time to save on bytecode, also to get access to the class in getClassFromExpr
+    // Assigning at compile time to save on bytecode, also to get access to the class in getClass
     globals[index].ptr = currentClass;
 
-    for (auto& _method : decl->methods) {
+    for (auto& _method : decl.methods) {
         //At this point the name is guaranteed to exist as a string, so createStr just returns the already created string
-        method(_method.method.get(), className);
+        method(*_method.method, className);
     }
     currentClass = nullptr;
 }
 
 
-void SemanticAnalyzer::visitExprStmt(AST::ExprStmt* stmt) {
-    stmt->expr->accept(this);
+void SemanticAnalyzer::visit(AST::expr_stmt& stmt) {
+    stmt.expr->accept(*this);
 }
 
-void SemanticAnalyzer::visitSpawnStmt(AST::SpawnStmt* stmt){
+void SemanticAnalyzer::visit(AST::spawn_stmt& stmt){
 
 }
 
-void SemanticAnalyzer::visitBlockStmt(AST::BlockStmt* stmt) {
+void SemanticAnalyzer::visit(AST::block_stmt& stmt) {
     beginScope();
-    for (AST::ASTNodePtr node : stmt->statements) {
+    for (auto& node : stmt.statements) {
         try {
-            node->accept(this);
+            node->accept(*this);
         }catch(SemanticAnalyzerException e){
 
         }
@@ -437,40 +403,38 @@ void SemanticAnalyzer::visitBlockStmt(AST::BlockStmt* stmt) {
     endScope();
 }
 
-void SemanticAnalyzer::visitIfStmt(AST::IfStmt* stmt) {
-    stmt->condition->accept(this);
-    stmt->thenBranch->accept(this);
-    if (stmt->elseBranch != nullptr) stmt->elseBranch->accept(this);
+void SemanticAnalyzer::visit(AST::if_stmt& stmt) {
+    stmt.condition->accept(*this);
+    stmt.then_branch->accept(*this);
+    if (stmt.else_branch != nullptr) stmt.else_branch->accept(*this);
 
 }
 
-void SemanticAnalyzer::visitWhileStmt(AST::WhileStmt* stmt) {
-    stmt->condition->accept(this);
+void SemanticAnalyzer::visit(AST::while_stmt& stmt) {
+    stmt.condition->accept(*this);
     beginScope();
-    stmt->body->accept(this);
+    stmt.body->accept(*this);
     endScope();
 }
 
-void SemanticAnalyzer::visitForStmt(AST::ForStmt* stmt) {
+void SemanticAnalyzer::visit(AST::for_stmt& stmt) {
     // Wrap this in a scope so if there is a var declaration in the initialization it's scoped to the loop
     beginScope();
-    if (stmt->init != nullptr) stmt->init->accept(this);
-    if (stmt->condition != nullptr) stmt->condition->accept(this);
+    if (stmt.init != nullptr) stmt.init->accept(*this);
+    if (stmt.condition != nullptr) stmt.condition->accept(*this);
     beginScope();
-    stmt->body->accept(this);
+    stmt.body->accept(*this);
     endScope();
-    if (stmt->increment != nullptr) stmt->increment->accept(this);
+    if (stmt.increment != nullptr) stmt.increment->accept(*this);
     endScope();
 }
 
-void SemanticAnalyzer::visitBreakStmt(AST::BreakStmt* stmt) {}
+void SemanticAnalyzer::visit(AST::jump_stmt& stmt) {}
 
-void SemanticAnalyzer::visitContinueStmt(AST::ContinueStmt* stmt) {}
-
-void SemanticAnalyzer::visitSwitchStmt(AST::SwitchStmt* stmt) {
+void SemanticAnalyzer::visit(AST::switch_stmt& stmt) {
     //compile the expression in parentheses
-    stmt->expr->accept(this);
-    for (const std::shared_ptr<AST::CaseStmt>& _case : stmt->cases) {
+    stmt.expr->accept(*this);
+    for (auto& _case : stmt.cases) {
         for (const Token& constant : _case->constants) {
             switch (constant.type) {
                 case TokenType::NUMBER:
@@ -484,32 +448,30 @@ void SemanticAnalyzer::visitSwitchStmt(AST::SwitchStmt* stmt) {
             }
         }
         beginScope();
-        _case->accept(this);
+        _case->accept(*this);
         endScope();
     }
 }
 
-void SemanticAnalyzer::visitCaseStmt(AST::CaseStmt* stmt) {
+void SemanticAnalyzer::visit(AST::case_stmt& stmt) {
     //compile every statement in the case
-    for (AST::ASTNodePtr caseStmt : stmt->stmts) {
+    for (auto& caseStmt : stmt.stmts) {
         try {
-            caseStmt->accept(this);
+            caseStmt->accept(*this);
         }catch(SemanticAnalyzerException e){
 
         }
     }
 }
 
-void SemanticAnalyzer::visitAdvanceStmt(AST::AdvanceStmt* stmt) {}
-
-void SemanticAnalyzer::visitReturnStmt(AST::ReturnStmt* stmt) {
+void SemanticAnalyzer::visit(AST::return_stmt& stmt) {
     if (current->type == FuncType::TYPE_SCRIPT) {
-        error(stmt->keyword, "Can't return from top-level code.");
+        error(stmt.keyword, "Can't return from top-level code.");
     }
     else if (current->type == FuncType::TYPE_CONSTRUCTOR) {
-        error(stmt->keyword, "Can't return a value from a constructor.");
+        error(stmt.keyword, "Can't return a value from a constructor.");
     }
-    stmt->expr->accept(this);
+    stmt.expr->accept(*this);
 }
 
 #pragma region helpers
@@ -517,14 +479,7 @@ void SemanticAnalyzer::visitReturnStmt(AST::ReturnStmt* stmt) {
 #pragma region Variables
 
 void SemanticAnalyzer::defineGlobalVar(uInt16 index, Token token) {
-    string _type;
-    switch(globals[index].type){
-        case GlobalvarType::VARIABLE: _type = "variable"; break;
-        case GlobalvarType::CLASS: _type = "class"; break;
-        case GlobalvarType::FUNCTION: _type = "function"; break;
-        default: _type = "";
-    }
-    createSemanticToken(token, _type, {"declaration"});
+    createSemanticToken(token, declTokenType(globals[index].type), {"declaration"});
 }
 
 void SemanticAnalyzer::namedVar(Token token, bool canAssign) {
@@ -563,7 +518,7 @@ uint16_t SemanticAnalyzer::declareGlobalVar(Token name) {
     return 0;
 }
 
-void SemanticAnalyzer::declareLocalVar(AST::ASTVar& var, bool isParam) {
+void SemanticAnalyzer::declareLocalVar(AST::ast_var& var, bool isParam) {
     for (int i = current->localCount - 1; i >= 0; i--) {
         Local* local = &current->locals[i];
         if (local->depth != -1 && local->depth < current->scopeDepth) {
@@ -577,7 +532,7 @@ void SemanticAnalyzer::declareLocalVar(AST::ASTVar& var, bool isParam) {
     addLocal(var, isParam);
 }
 
-void SemanticAnalyzer::addLocal(AST::ASTVar var, bool isParam) {
+void SemanticAnalyzer::addLocal(AST::ast_var var, bool isParam) {
     if (current->localCount == LOCAL_MAX) {
         error(var.name, "Too many local variables in function.");
         return;
@@ -646,21 +601,21 @@ void SemanticAnalyzer::defineLocalVar() {
 #pragma endregion
 
 #pragma region Classes and methods
-void SemanticAnalyzer::method(AST::FuncDecl* _method, Token className) {
+void SemanticAnalyzer::method(AST::func_decl& _method, Token className) {
     FuncType type = FuncType::TYPE_METHOD;
     // Constructors are treated separately, but are still methods
-    if (_method->getName().equals(className)) type = FuncType::TYPE_CONSTRUCTOR;
+    if (_method.get_name().equals(className)) type = FuncType::TYPE_CONSTRUCTOR;
     // "this" gets implicitly defined as the first local in methods and the constructor
     current = new CurrentChunkInfo(current, type);
     beginScope();
     // Args defined as local in order they were passed to the function
-    for (AST::ASTVar& var : _method->args) {
+    for (AST::ast_var& var : _method.args) {
         declareLocalVar(var, true);
         defineLocalVar();
     }
-    for(auto stmt : _method->body->statements){
+    for (auto& stmt : _method.body->statements){
         try {
-            stmt->accept(this);
+            stmt->accept(*this);
         }catch(SemanticAnalyzerException e){
 
         }
@@ -671,25 +626,22 @@ void SemanticAnalyzer::method(AST::FuncDecl* _method, Token className) {
     current = temp;
 }
 
-bool SemanticAnalyzer::invoke(AST::CallExpr* expr) {
-    if (expr->callee->type == AST::ASTType::FIELD_ACCESS) {
-        //currently we only optimizes field invoking(struct.field() or array[field]())
-        auto call = std::static_pointer_cast<AST::FieldAccessExpr>(expr->callee);
-        if (call->accessor.type == TokenType::LEFT_BRACKET) return false;
-
-        call->callee->accept(this);
+bool SemanticAnalyzer::invoke(AST::call_expr& expr) {
+    //currently we only optimizes field invoking(struct.field())
+    if (auto call = AST::as<AST::field_access_expr>(expr.callee)) {
+        call->callee->accept(*this);
         uint16_t constant;
-        Token name = probeToken(call->field);
+        Token name = call->field;
         // If invoking a method inside another method, make sure to get the right(public/private) name
-        if (isLiteralThis(call->callee)) {
+        if (AST::is_this(call->callee)) {
             string res = resolveClassField(name, false);
             if (res == "") error(name, fmt::format("Field {}, doesn't exist in class {}.", name.getLexeme(),
                                                    currentClass->name.getLexeme()));
             createSemanticToken(name, currentClass->fields[res] ? "method" : "property");
         } else createSemanticToken(name, "method");
 
-        for (AST::ASTNodePtr arg: expr->args) {
-            arg->accept(this);
+        for (auto& arg : expr.args) {
+            arg->accept(*this);
         }
         return true;
     }
@@ -741,21 +693,21 @@ void SemanticAnalyzer::resolveSuperClassField(Token name){
 
 // Makes sure the correct prefix is used when accessing private fields
 // this.private_field -> this.!private_field
-bool SemanticAnalyzer::resolveThis(AST::SetExpr *expr) {
-    if(!isLiteralThis(expr->callee)) return false;
-    Token name = probeToken(expr->field);
+bool SemanticAnalyzer::resolveThis(AST::set_field_expr& expr) {
+    if(!AST::is_this(expr.callee)) return false;
+    Token name = expr.field;
     string res = resolveClassField(name, true);
     if(res == "") {
         error(name, fmt::format("Field '{}' doesn't exist in class '{}'.", name.getLexeme(), currentClass->name.getLexeme()));
         return true;
     }
     createSemanticToken(name, currentClass->fields[res] ? "method" : "property");
-    expr->value->accept(this);
+    expr.value->accept(*this);
     return true;
 }
-bool SemanticAnalyzer::resolveThis(AST::FieldAccessExpr *expr) {
-    if(!isLiteralThis(expr->callee)) return false;
-    Token name = probeToken(expr->field);
+bool SemanticAnalyzer::resolveThis(AST::field_access_expr& expr) {
+    if(!AST::is_this(expr.callee)) return false;
+    Token name = expr.field;
     string res = resolveClassField(name, false);
     if(res == "") {
         error(name, fmt::format("Field {} doesn't exist in class '{}'.", name.getLexeme(), currentClass->name.getLexeme()));
@@ -766,41 +718,36 @@ bool SemanticAnalyzer::resolveThis(AST::FieldAccessExpr *expr) {
 }
 // Recognizes object_field() as an invoke operation
 // If object_field() is encountered inside a closure which is inside a method, throw an error since only this.object_field() is allowed in closures
-bool SemanticAnalyzer::resolveImplicitObjectField(AST::CallExpr *expr) {
-    if(expr->callee->type != AST::ASTType::LITERAL) return false;
-    Token name = probeToken(expr->callee);
+bool SemanticAnalyzer::resolveImplicitObjectField(AST::call_expr& expr) {
+    auto callee = AST::as<AST::name_expr>(expr.callee);
+    if(!callee || callee->name.module) return false;
+    Token name = callee->name.ident;
     string res = resolveClassField(name, false);
     if(res == "") return false;
     if(current->type == FuncType::TYPE_FUNC) error(name, fmt::format("Cannot access fields without 'this' within a closure, use this.{}", name.getLexeme()));
     createSemanticToken(name, currentClass->fields[res] ? "method" : "property");
-    for (AST::ASTNodePtr arg : expr->args) {
-        arg->accept(this);
+    for (auto& arg : expr.args) {
+        arg->accept(*this);
     }
 
     return true;
 }
 
-std::shared_ptr<ClassChunkInfo> SemanticAnalyzer::getClassFromExpr(AST::ASTNodePtr expr){
+std::shared_ptr<ClassChunkInfo> SemanticAnalyzer::getClass(const AST::qualified_name& name){
     uint16_t classIndex = 0;
-    Token token;
-    if (expr->type == AST::ASTType::LITERAL) {
-        Token superclass = probeToken(expr);
+    Token token = name.ident;
+    if (!name.module) {
         // Gets the index into globals in which the superclass is stored
-        int arg = resolveGlobal(superclass, false);
-        if(arg == -1) error(superclass, "Class doesn't exist.");
+        int arg = resolveGlobal(token, false);
+        if(arg == -1) error(token, "Class doesn't exist.");
         else if(arg == -2) {
-            error(superclass, fmt::format("Trying to access variable '{}' before it's initialized.", superclass.getLexeme()));
+            error(token, fmt::format("Trying to access variable '{}' before it's initialized.", token.getLexeme()));
         }
         classIndex = arg;
-        token = superclass;
         createSemanticToken(token, "class");
     }
-    else {
-        auto moduleExpr = std::static_pointer_cast<AST::ModuleAccessExpr>(expr);
-        classIndex = resolveModuleVariable(moduleExpr->moduleName, moduleExpr->ident);
-        token = moduleExpr->ident;
-    }
-    if(globals[classIndex].type != GlobalvarType::CLASS) error(token, "Variable isn't a class.");
+    else classIndex = resolveModuleVariable(*name.module, token);
+    if(globals[classIndex].type != AST::ast_type::CLASS) error(token, "Variable isn't a class.");
     return globals[classIndex].ptr;
 }
 #pragma endregion
@@ -811,18 +758,15 @@ SemanticAnalyzerException SemanticAnalyzer::error(Token token, const string& msg
 }
 
 // Index in globals of 'symbol' if the module exports it, -1 if it doesn't
-int SemanticAnalyzer::resolveExport(int module, Token symbol) {
+int SemanticAnalyzer::resolveExport(const AST::ast_module& module, Token symbol) {
     int index = 0;
-    for (auto& unit : units.first(module)) index += unit.topDeclarations.size();
-    for (auto& decl : units[module].topDeclarations) {
-        if (decl->getName().equals(symbol) && std::ranges::contains(units[module].exports, decl)) {
-            string _type;
-            switch(decl->getType()){
-                case AST::ASTDeclType::VAR: _type = "variable"; break;
-                case AST::ASTDeclType::FUNCTION: _type = "function"; break;
-                case AST::ASTDeclType::CLASS: _type = "class"; break;
-            }
-            createSemanticToken(symbol, _type, {"readonly"});
+    for (auto& unit : units) {
+        if (unit.get() == &module) break;
+        index += unit->top_declarations.size();
+    }
+    for (auto& decl : module.top_declarations) {
+        if (decl->get_name().equals(symbol) && std::ranges::contains(module.exports, decl)) {
+            createSemanticToken(symbol, declTokenType(decl->type), {"readonly"});
             return index;
         }
         index++;
@@ -832,16 +776,16 @@ int SemanticAnalyzer::resolveExport(int module, Token symbol) {
 
 // Returns -1 if 'symbol' isn't imported by name
 int SemanticAnalyzer::checkSymbol(Token symbol) {
-    auto it = curUnit->importedNames.find(symbol.getLexeme());
-    return it == curUnit->importedNames.end() ? -1 : resolveExport(it->second, symbol);
+    auto it = curUnit->imported_names.find(symbol.getLexeme());
+    return it == curUnit->imported_names.end() ? -1 : resolveExport(*it->second, symbol);
 }
 
 int SemanticAnalyzer::resolveGlobal(Token symbol, bool canAssign) {
     bool inThisFile = false;
     int index = curGlobalIndex;
-    std::shared_ptr<AST::ASTDecl> ptr = nullptr;
-    for (auto decl : curUnit->topDeclarations) {
-        if (symbol.equals(decl->getName())) {
+    AST::ast_decl* ptr = nullptr;
+    for (auto& decl : curUnit->top_declarations) {
+        if (symbol.equals(decl->get_name())) {
             // It's an error to read from a variable during its initialization
             if(globals[index].isDefined) return -2;
             inThisFile = true;
@@ -852,8 +796,8 @@ int SemanticAnalyzer::resolveGlobal(Token symbol, bool canAssign) {
     }
     if (canAssign) {
         if (inThisFile){
-            if(ptr->type == AST::ASTType::FUNC) error(symbol, "Cannot assign to a function.");
-            else if(ptr->type == AST::ASTType::CLASS) error(symbol, "Cannot assign to a class.");
+            if(ptr->type == AST::ast_type::FUNC) error(symbol, "Cannot assign to a function.");
+            else if(ptr->type == AST::ast_type::CLASS) error(symbol, "Cannot assign to a class.");
 
             createSemanticToken(symbol, "variable", {"readonly"});
             return index;
@@ -862,13 +806,7 @@ int SemanticAnalyzer::resolveGlobal(Token symbol, bool canAssign) {
     }
     else {
         if (inThisFile) {
-            string _type;
-            switch(ptr->getType()){
-                case AST::ASTDeclType::VAR: _type = "variable"; break;
-                case AST::ASTDeclType::FUNCTION: _type = "function"; break;
-                case AST::ASTDeclType::CLASS: _type = "class"; break;
-            }
-            createSemanticToken(symbol, _type, {"readonly"});
+            createSemanticToken(symbol, declTokenType(ptr->type), {"readonly"});
             return index;
         }
         else {
@@ -887,7 +825,7 @@ uint32_t SemanticAnalyzer::resolveModuleVariable(Token moduleAlias, Token variab
     if (it == curUnit->aliases.end()) throw error(moduleAlias, "Module alias doesn't exist.");
     createSemanticToken(moduleAlias, "namespace");
 
-    int index = resolveExport(it->second, variable);
+    int index = resolveExport(*it->second, variable);
     if (index == -1) throw error(variable, fmt::format("Module {} doesn't export this symbol.", moduleAlias.getLexeme()));
     return index;
 }
