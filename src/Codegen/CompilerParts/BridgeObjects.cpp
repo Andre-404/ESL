@@ -1,6 +1,6 @@
 #include "BridgeObjects.h"
 #include "RuntimeBridge.h"
-#include "../../Runtime/Values/valueHelpers.h"
+#include "../../Runtime/value.h"
 
 // ---------------------------------------------------------------------------------------------
 // field_ref
@@ -88,7 +88,7 @@ llvm::Value* gc_obj_ref::encode(object::rt_type tag) const {
 }
 
 std::tuple<uint64_t, uint64_t, bool> obj_type_masks(object::rt_type tag) {
-    return { mask_signature_obj | +tag, mask_signature | mask_payload_type, false };
+    return { tag_obj | +tag, mask_tag | mask_rt_type, false };
 }
 
 // ---------------------------------------------------------------------------------------------

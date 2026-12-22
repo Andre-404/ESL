@@ -1,13 +1,13 @@
 #pragma once
-#include "../common.h"
 #include "ConcurrentGC/gc-api.h"
 #include "ConcurrentGC/platform-specific.h"
+#include "value.h"
 
 
 namespace gc {
-    // A reference Value is 0x7ffe in the top 16 bits, 0x7fff with the color bit (valueHelpers.h).
     // Every non reference is below this and every reference of either color at or above it
-    constexpr int64_t ref_floor = 0x7ffe'0000'0000'0000;
+    constexpr int64_t ref_floor = tag_obj;
+    static_assert((tag_obj ^ config::color_bit) == 0x7fff'0000'0000'0000 && (mask_addr & config::color_bit) == 0);
 
     // Either color, for the collector which sees slots raw
     inline bool is_ref_word(Value w) { return (w >> 49) == (ref_floor >> 49); }

@@ -1,6 +1,7 @@
 #include "../ConcurrentGC/customization.h"
 #include "objects.h"
-#include "../Values/valueHelpersInline.h"
+
+using namespace object;
 
 namespace {
     // Tracing runs alongside the mutators: every slot is loaded exactly once, with acquire because
@@ -12,7 +13,7 @@ namespace {
     void trace_vals(std::span<Value> slots, trace_fn cb) {
         for (auto& slot : slots) {
             auto val = gc::read_ref(slot, std::memory_order_acquire);
-            if (gc::is_ref_word(val)) cb(decodeObj(val));
+            if (gc::is_ref_word(val)) cb(decode_obj(val));
         }
     }
 }
@@ -45,20 +46,20 @@ namespace gc {
         return obj->get_sz();
     }
     managed* to_accurate_ptr(size_t w) {
-        if (is_ref_word(w)) return decodeObj(w);
+        if (is_ref_word(w)) return decode_obj(w);
         return nullptr;
     }
     uint8_t* to_possible_ptr(size_t w) {
-        if (is_ref_word(w)) return (uint8_t*)decodeObj(w);
+        if (is_ref_word(w)) return (uint8_t*)decode_obj(w);
         if ((w >> 49) == 0) return (uint8_t*)(w & ~config::color_bit);
         return nullptr;
     }
     size_t ptr_to_word(managed* p) {
-        return encodeObj((object::rt_obj*)p);
+        return encode_obj((object::rt_obj*)p);
     }
     void invoke_cleanup(tcb_handle* thd, size_t cleanup, size_t arg) {
         set_tcb(thd);
-        reinterpret_cast<Value (*)(Value, Value)>(asClosure(cleanup)->fn())(cleanup, arg);
+        as<rt_closure>(cleanup)->call(arg);
     }
 
     void obj_trace(managed* m, function_ref<void(managed*)> cb) {

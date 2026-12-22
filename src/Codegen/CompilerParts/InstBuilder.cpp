@@ -1,6 +1,6 @@
 #include "InstBuilder.h"
 #include "IRUtils.h"
-#include "../../Runtime/Values/valueHelpers.h"
+#include "../../Runtime/value.h"
 
 
 // create_inst memcpys this over the fresh instance's field array, so every field starts nulled and
@@ -8,7 +8,7 @@
 // TODO: memoize this so that we don0t create unnecessary copies of arrays of same length
 llvm::GlobalVariable* InstBuilder::createFieldTemplate(int fieldN) const {
     vector<llvm::Constant*> fields(fieldN);
-    std::ranges::fill(fields, _tyhelp.ConstCastToESLVal(_b.getInt64(mask_signature_null)));
+    std::ranges::fill(fields, _tyhelp.ConstCastToESLVal(_b.getInt64(val_null)));
     auto fieldArr = llvm::ConstantArray::get(
         llvm::ArrayType::get(_tyhelp.getESLValType(), fieldN), fields
     );

@@ -2,7 +2,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "../../Includes/unorderedDense.h"
 #include "../../TypedAST/Types.h"
-#include "../../Runtime/Values/valueHelpers.h"
+#include "../../Runtime/value.h"
 #include "RuntimeBridge.h"
 
 
@@ -39,9 +39,9 @@ public:
         return { mask_qnan, mask_qnan, true };
     }
     static std::tuple<uint64_t, uint64_t, bool> getBoolTypeMasks(){
-        return { mask_signature_bool, mask_signature, false };
+        return { tag_bool, mask_tag, false };
     }
     static std::tuple<uint64_t, uint64_t, bool> getNullTypeMasks(){
-        return { mask_signature_null, mask_signature_null, false };
+        return { val_null, val_null, false };
     }
 };

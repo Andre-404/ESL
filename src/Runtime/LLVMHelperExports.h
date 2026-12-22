@@ -2,14 +2,15 @@
 #include "../Includes/fmt/core.h"
 #include "../Includes/rpmalloc/rpmalloc.h"
 #include "Objects/objects.h"
-#include "Values/valueHelpersInline.h"
 #include "esl-gc-helpers.h"
+#include "rt-error.h"
 #include "Objects/string-interner.h"
-#include <csetjmp>
 #include <stdarg.h>
 #include "JIT/JIT.h"
 #include <unwind.h>
 #include <pthread.h>
+
+using namespace object;
 
 
 // Functions which the compiler calls, separate from the native functions provided by the language as part of runtime library
@@ -19,50 +20,41 @@ EXPORT NOINLINE void safepoint(){
     gc::poll();
 }
 
-enum class runtimeErrorType : uint8_t{
-    WRONG_TYPE,
-    WRONG_TYPE_BINARY,
-    ARG_CNT,
-    INST_FIELD,
-    OUT_OF_BOUNDS,
-    PLAIN    // msg is printed as is
-};
-inline constexpr unsigned operator+ (runtimeErrorType const val) { return static_cast<byte>(val); }
 // A bit hacky, but we only ever need a maximum of 3 values for errors, what does values are(ESL "Value"s, char ptrs..)
 // is up to the error type to interpret
 EXPORT void rt_error(const char* msg, uint8_t errType, uint64_t val1, uint64_t val2, uint64_t val3){
     string str(msg);
     switch(errType){
         case +runtimeErrorType::WRONG_TYPE: {
-            auto type = valueHelpers::typeToStr(val1);
+            auto type = val_type_str(val1);
             str = fmt::vformat(msg, fmt::make_format_args(type));
             break;
         }
         case +runtimeErrorType::WRONG_TYPE_BINARY:{
-            auto lhsType = valueHelpers::typeToStr(val1);
-            auto rhsType = valueHelpers::typeToStr(val2);
+            auto lhsType = val_type_str(val1);
+            auto rhsType = val_type_str(val2);
             str = fmt::vformat(msg, fmt::make_format_args(lhsType, rhsType));
             break;
         }
         case +runtimeErrorType::ARG_CNT:{
-            auto funcName = asClosure(val1)->name();
-            auto funcArity = asClosure(val1)->arity();
+            auto funcName = as<rt_closure>(val1)->name();
+            auto funcArity = as<rt_closure>(val1)->arity();
             auto wrongArgCount = val2;
             str = fmt::vformat(msg, fmt::make_format_args(funcName, funcArity, wrongArgCount));
             break;
         }
         case +runtimeErrorType::INST_FIELD:{
-            string instType = valueHelpers::typeToStr(val1);
+            string instType = val_type_str(val1);
             char* field = reinterpret_cast<char*>(val2);
             str = fmt::vformat(msg, fmt::make_format_args(instType, std::string_view(field)));
             break;
         }
         case +runtimeErrorType::OUT_OF_BOUNDS:{
-            auto array = asArray(val1);
+            auto array = as<rt_arr>(val1);
             auto arrCnt = array->get_data().size();
             // Hacky, but index is a signed 64bit num, and reinterpret cast doesn't let you convert uint->int
             auto index = *reinterpret_cast<int64_t*>(&val2);
-            str = fmt::vformat(msg, fmt::make_format_args(arrCnt, index));
+            str = fmt::vformat(msg, fmt::make_format_args(index, arrCnt));
             break;
         }
     }
@@ -77,20 +69,16 @@ EXPORT void rt_error(const char* msg, uint8_t errType, uint64_t val1, uint64_t v
 }
 // Both values are known to be strings
 EXPORT Value str_add(Value lhs, Value rhs){
-    auto l = asString(lhs), r = asString(rhs);
-    // A string's size is 32 bits, and concat adds the terminator to it in 32 bits too
-    if (uint64_t(l->sz()) + r->sz() >= UINT32_MAX)
-        rt_error("Concatenation result is too long, a string holds less than 4 GiB.", +runtimeErrorType::PLAIN, 0, 0, 0);
-    return encodeObj(l->concat(r));
+    return encode_obj(as<rt_string>(lhs)->concat(as<rt_string>(rhs)));
 }
 
 EXPORT Value str_cmp(Value lhs, Value rhs){
-    return encodeBool(asString(lhs)->compare(asString(rhs)));
+    return encode_bool(as<rt_string>(lhs)->compare(as<rt_string>(rhs)));
 }
 
 EXPORT Value alloc_arr(uint32_t arrSize){
     // The constructor sizes the storage to bit_ceil(arrSize), so the caller can safely write arrSize elements
-    return encodeObj(gc::esl_make_gc<rt_arr>(0, arrSize));
+    return encode_obj(gc::esl_make_gc<rt_arr>(0, arrSize));
 }
 
 EXPORT gc::tcb_handle* gc_init(uint8_t* gcFlag){
@@ -105,11 +93,11 @@ EXPORT Value create_hashmap(int nFields, ...){
     va_list ap;
     va_start(ap, nFields);
     for(int i=0; i<nFields; i++){
-        auto k = asString(va_arg(ap, Value));
+        auto k = as<rt_string>(va_arg(ap, Value));
         map->insert_or_assign(k, va_arg(ap, Value));
     }
     va_end(ap);
-    return encodeObj(map);
+    return encode_obj(map);
 }
 
 // The env comes back zeroed, the jitted caller fills it
@@ -131,7 +119,7 @@ EXPORT [[clang::preserve_all]] size_t gc_heal_ptr(size_t* slot, size_t seen) {
 
 EXPORT Value hashmap_get(rt_hashmap* map, rt_string* key){
     if (auto v = map->find(key); v) return gc::read_ref(*v);
-    return encodeNil();
+    return val_null;
 }
 
 // Can't error since if str isn't in map it's inserted as a new value
@@ -144,7 +132,7 @@ EXPORT rt_inst* create_inst(comp_class* klass, Value* fields) {
 }
 
 EXPORT void intern_str(Value val){
-    object::string_interner::get().intern(reinterpret_cast<rt_string*>(decodeObj(val)));
+    object::string_interner::get().intern(as<rt_string>(val));
 }
 
 using wrapper = void*(*)(void*);

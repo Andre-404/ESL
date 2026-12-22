@@ -116,7 +116,7 @@ class CompClass;
 // object::rt_string — header, _size, string that trails after header
 class RtString : public gc_obj_ref {
 public:
-    static constexpr object::rt_type tag = object::rt_type::STRING;
+    static constexpr object::rt_type tag = object::rt_string::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_string;
     using gc_obj_ref::gc_obj_ref;
 
@@ -132,7 +132,7 @@ public:
 // object::rt_arr — header, _size, _storage
 class RtArr : public gc_obj_ref {
 public:
-    static constexpr object::rt_type tag = object::rt_type::ARRAY;
+    static constexpr object::rt_type tag = object::rt_arr::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_arr;
     using gc_obj_ref::gc_obj_ref;
 
@@ -147,7 +147,7 @@ public:
 // object::rt_arr_store — header, _contains_obj, _capacity, then the Values
 class RtArrStore : public gc_obj_ref {
 public:
-    static constexpr object::rt_type tag = object::rt_type::ARRAY_STORAGE_HEADER;
+    static constexpr object::rt_type tag = object::rt_arr_store::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_arr_store;
     using gc_obj_ref::gc_obj_ref;
 
@@ -168,7 +168,7 @@ public:
 // object::rt_closure — header, _arity, _env_cnt, _func, _name, then the captured env
 class RtClosure : public gc_obj_ref {
 public:
-    static constexpr object::rt_type tag = object::rt_type::CLOSURE;
+    static constexpr object::rt_type tag = object::rt_closure::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_closure;
     using gc_obj_ref::gc_obj_ref;
 
@@ -192,7 +192,7 @@ public:
 // object::rt_inst — header, _klass, then the fields
 class RtInst : public gc_obj_ref {
 public:
-    static constexpr object::rt_type tag = object::rt_type::INSTANCE;
+    static constexpr object::rt_type tag = object::rt_inst::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_inst;
     using gc_obj_ref::gc_obj_ref;
 

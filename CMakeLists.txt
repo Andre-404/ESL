@@ -97,7 +97,15 @@ add_executable(ESL src/main.cpp src/Codegen/compiler.cpp src/ErrorHandling/error
         src/Runtime/ConcurrentGC/heap-verifier.cpp
         src/Runtime/ConcurrentGC/gc-api.cpp
         ${GC_ABI_SOURCE}
+        src/Runtime/value.cpp
         src/Runtime/Objects/gc-customization.cpp
+        src/Runtime/Objects/rt-obj.cpp
+        src/Runtime/Objects/rt-string.cpp
+        src/Runtime/Objects/rt-arr-store.cpp
+        src/Runtime/Objects/rt-arr.cpp
+        src/Runtime/Objects/rt-buffer.cpp
+        src/Runtime/Objects/rt-inst.cpp
+        src/Runtime/Objects/rt-hashmap.cpp
         src/Runtime/stub.cpp
 )
 target_compile_features(ESL PRIVATE cxx_std_23)

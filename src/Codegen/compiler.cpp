@@ -2,7 +2,7 @@
 #include "CompilerParts/Optimizer.h"
 #include "../ErrorHandling/errorHandler.h"
 #include "../Includes/fmt/core.h"
-#include "../Runtime/Values/valueHelpers.h"
+#include "../Runtime/value.h"
 
 #include "llvm/TargetParser/Host.h"
 #include "llvm/IR/Verifier.h"
@@ -95,7 +95,7 @@ llvm::Value* Compiler::visitVarDecl(CFG::VarDecl* decl) {
         case CFG::VarType::GLOBAL:{
             string varName = decl->dbgInfo.varName.getLexeme() + std::to_string(decl->uuid);
             llvm::GlobalVariable* gvar = new llvm::GlobalVariable(*curModule, _tyhelp.getESLValType(), false,
-                llvm::GlobalVariable::PrivateLinkage, _tyhelp.ConstCastToESLVal(builder.getInt64(mask_signature_null)),varName);
+                llvm::GlobalVariable::PrivateLinkage, _tyhelp.ConstCastToESLVal(builder.getInt64(val_null)),varName);
             gvar->setAlignment(llvm::Align::Of<Value>());
             // Globals aren't on the stack, so they need to be marked for GC collection separately
             if(decl->varType == CFG::VarType::GLOBAL) {
@@ -250,7 +250,7 @@ llvm::Value* Compiler::visitUnaryExpr(CFG::UnaryExpr* expr) {
         if(!exprIsType(expr->rhs, types::getBasicType(types::TypeFlag::BOOL)))
             _rt.createTypeCheckUnary("Operator '!' expects boolean value, got '{}'", rhs, TypeHelper::getBoolTypeMasks());
 
-        return _tyhelp.CastToESLVal(builder.CreateXor(_tyhelp.ESLValTo(rhs, builder.getInt64Ty()), mask_type_true));
+        return _tyhelp.CastToESLVal(builder.CreateXor(_tyhelp.ESLValTo(rhs, builder.getInt64Ty()), val_true ^ val_false));
     }
     return codegenIncrement(expr->opType, expr->rhs, expr->dbgInfo.op);
 }
@@ -261,9 +261,9 @@ llvm::Value* Compiler::visitLiteralExpr(CFG::LiteralExpr* expr) {
         case 0:
             return _tyhelp.CastToESLVal(llvm::ConstantFP::get(*ctx, llvm::APFloat(get<double>(expr->val))));
         case 1:
-            return _tyhelp.CastToESLVal(builder.getInt64(get<bool>(expr->val) ? mask_signature_true : mask_signature_false));
+            return _tyhelp.CastToESLVal(builder.getInt64(get<bool>(expr->val) ? val_true : val_false));
         case 2:
-            return _tyhelp.CastToESLVal(builder.getInt64(mask_signature_null));
+            return _tyhelp.CastToESLVal(builder.getInt64(val_null));
         case 3:
             return _ct.createESLString(get<string>(expr->val));
         default: errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
@@ -1096,7 +1096,7 @@ llvm::Value* Compiler::codegenCmp(const typedExprPtr expr1, const typedExprPtr e
     auto strCmp = [&]() -> llvm::Value* {
         llvm::Value* res = builder.CreateCall(safeGetFunc("str_cmp"), {lhs, rhs});
         if(!neg) return res;
-        return _tyhelp.CastToESLVal(builder.CreateXor(_tyhelp.ESLValTo(res, builder.getInt64Ty()), mask_type_true));
+        return _tyhelp.CastToESLVal(builder.CreateXor(_tyhelp.ESLValTo(res, builder.getInt64Ty()), val_true ^ val_false));
     };
     if(exprIsType(expr1, expr2, stringTy)) return strCmp();
     // Only another string can equal a string
@@ -1110,7 +1110,7 @@ llvm::Value* Compiler::codegenCmp(const typedExprPtr expr1, const typedExprPtr e
             },
             [&]() {
                 phi->addIncoming(
-                    _tyhelp.CastToESLVal(builder.getInt64(neg ? mask_signature_true : mask_signature_false)),
+                    _tyhelp.CastToESLVal(builder.getInt64(neg ? val_true : val_false)),
                     builder.GetInsertBlock()
                 );
             }
@@ -1389,8 +1389,8 @@ llvm::Value* Compiler::setMapElement(llvm::Value* map, llvm::Value* field, llvm:
 llvm::ConstantInt* Compiler::createSwitchConstantInt(std::variant<double, bool, void*, string>& constant){
     switch(constant.index()){
         case 0: return builder.getInt64(*reinterpret_cast<uInt64*>(&get<double>(constant)));
-        case 1: return builder.getInt64(get<bool>(constant) ? mask_signature_true : mask_signature_false);
-        case 2: return builder.getInt64(mask_signature_null);
+        case 1: return builder.getInt64(get<bool>(constant) ? val_true : val_false);
+        case 2: return builder.getInt64(val_null);
         default: errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
 
     }

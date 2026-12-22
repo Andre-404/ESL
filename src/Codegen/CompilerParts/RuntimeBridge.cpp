@@ -1,6 +1,5 @@
 #include "RuntimeBridge.h"
-#include "../../Runtime/Values/valueHelpers.h"
-#include "../../Runtime/Values/valueHelpersInline.h"
+#include "../../Runtime/value.h"
 #include "../../Runtime/ConcurrentGC/TCB.h"
 #include "../../Includes/fmt/core.h"
 #include "BridgeObjects.h"
@@ -188,7 +187,7 @@ llvm::Value* runtime_bridge::decoded_from(llvm::Value* ptr) {
     auto mask = llvm::dyn_cast<llvm::IntrinsicInst>(ptr->stripInBoundsConstantOffsets());
     if (!mask || mask->getIntrinsicID() != llvm::Intrinsic::ptrmask) return nullptr;
     auto bits = llvm::dyn_cast<llvm::ConstantInt>(mask->getArgOperand(1));
-    if (!bits || bits->getZExtValue() != mask_payload_obj) return nullptr;
+    if (!bits || bits->getZExtValue() != mask_addr) return nullptr;
     return mask->getArgOperand(0)->stripPointerCasts();
 }
 
@@ -200,6 +199,7 @@ void runtime_bridge::verify_layouts() const {
         { bridge_ty::rt_arr,       "rt_arr",       sizeof(object::rt_arr),       alignof(object::rt_arr) },
         { bridge_ty::rt_arr_store, "rt_arr_store", sizeof(object::rt_arr_store), alignof(object::rt_arr_store) },
         { bridge_ty::rt_closure,   "rt_closure",   sizeof(object::rt_closure),   alignof(object::rt_closure) },
+        { bridge_ty::rt_closure_aligned, "rt_closure_aligned", sizeof(object::comp_class::method_slot), alignof(object::comp_class::method_slot) },
         { bridge_ty::rt_inst,      "rt_inst",      sizeof(object::rt_inst),      alignof(object::rt_inst) },
         { bridge_ty::comp_class,   "comp_class",   sizeof(object::comp_class),   alignof(object::comp_class) },
     };
@@ -445,37 +445,37 @@ void runtime_bridge::build_ir_helpers() {
     };
 
     define_fn("encode_bool", ft(val, { i1 }), priv, [&](llvm::Function* f) {
-        // MASK_SIGNATURE_BOOL | x
+        // tag_bool | x
         auto arg = _b.CreateZExt(f->getArg(0), _b.getInt64Ty());
-        _b.CreateRet(_b.CreateIntToPtr(_b.CreateOr(_b.getInt64(mask_signature_bool), arg), val));
+        _b.CreateRet(_b.CreateIntToPtr(_b.CreateOr(_b.getInt64(tag_bool), arg), val));
     });
     define_fn("encode_null", ft(val, {}), priv, [&](llvm::Function*) {
-        _b.CreateRet(_b.CreateIntToPtr(_b.getInt64(encodeNil()), val));
+        _b.CreateRet(_b.CreateIntToPtr(_b.getInt64(val_null), val));
     });
     define_fn("decode_bool", ft(i1, { val }), priv, [&](llvm::Function* f) {
-        // Known to be either MASK_SIGNATURE_TRUE or MASK_SIGNATURE_FALSE, so a compare is enough
-        _b.CreateRet(_b.CreateICmpEQ(toI64(f->getArg(0)), _b.getInt64(mask_signature_true)));
+        // Known to be either val_true or val_false, so a compare is enough
+        _b.CreateRet(_b.CreateICmpEQ(toI64(f->getArg(0)), _b.getInt64(val_true)));
     });
     define_fn("is_num", ft(i1, { val }), priv, [&](llvm::Function* f) {
-        // (x & MASK_QNAN) != MASK_QNAN
+        // (x & mask_qnan) != mask_qnan
         auto qnan = _b.getInt64(mask_qnan);
         _b.CreateRet(_b.CreateICmpNE(_b.CreateAnd(toI64(f->getArg(0)), qnan), qnan));
     });
     define_fn("is_bool", ft(i1, { val }), priv, [&](llvm::Function* f) {
-        // (x & MASK_SIGNATURE) == MASK_SIGNATURE_BOOL, like isBool. Every non-number has the bool signature's bits
-        auto masked = _b.CreateAnd(toI64(f->getArg(0)), _b.getInt64(mask_signature));
-        _b.CreateRet(_b.CreateICmpEQ(masked, _b.getInt64(mask_signature_bool)));
+        // (x & mask_tag) == tag_bool, like is_bool. Every non-number has tag_bool's bits
+        auto masked = _b.CreateAnd(toI64(f->getArg(0)), _b.getInt64(mask_tag));
+        _b.CreateRet(_b.CreateICmpEQ(masked, _b.getInt64(tag_bool)));
     });
     define_fn("is_null", ft(i1, { val }), priv, [&](llvm::Function* f) {
-        _b.CreateRet(_b.CreateICmpEQ(toI64(f->getArg(0)), _b.getInt64(mask_signature_null)));
+        _b.CreateRet(_b.CreateICmpEQ(toI64(f->getArg(0)), _b.getInt64(val_null)));
     });
     define_fn("is_obj", ft(i1, { val }), priv, [&](llvm::Function* f) {
-        // (x & MASK_SIGNATURE) == MASK_SIGNATURE_OBJ
-        auto masked = _b.CreateAnd(toI64(f->getArg(0)), _b.getInt64(mask_signature));
-        _b.CreateRet(_b.CreateICmpEQ(masked, _b.getInt64(mask_signature_obj)));
+        // (x & mask_tag) == tag_obj
+        auto masked = _b.CreateAnd(toI64(f->getArg(0)), _b.getInt64(mask_tag));
+        _b.CreateRet(_b.CreateICmpEQ(masked, _b.getInt64(tag_obj)));
     });
     define_fn("is_truthy", ft(i1, { val }), priv, [&](llvm::Function* f) {
-        // !((isBool(x) && !decodeBool(x)) || isNil(x))
+        // !((is_bool(x) && !decode_bool(x)) || is_null(x))
         // x might not be a bool, but decoding it as one is just an icmp so that's fine
         auto arg = f->getArg(0);
         auto c1 = call("is_bool", arg);
@@ -487,22 +487,22 @@ void runtime_bridge::build_ir_helpers() {
     // pointer belongs to
     // Through ptrtoint/inttoptr every decoded pointer could alias any other
     define_fn("encode_obj", ft(val, { ptr, i64 }), priv, [&](llvm::Function* f) {
-        // MASK_SIGNATURE_OBJ | type | (Int64)x, as a GEP: the tag bits never overlap the pointer's
-        auto tag = _b.CreateOr(_b.getInt64(mask_signature_obj), f->getArg(1));
+        // tag_obj | type | (Int64)x, as a GEP: the tag bits never overlap the pointer's
+        auto tag = _b.CreateOr(_b.getInt64(tag_obj), f->getArg(1));
         _b.CreateRet(_b.CreateAddrSpaceCast(_b.CreateGEP(_b.getInt8Ty(), f->getArg(0), tag), val));
     });
     define_fn("decode_obj", ft(ptr, { val }), priv, [&](llvm::Function* f) {
-        // (rt_obj*)(x & MASK_PAYLOAD_OBJ)
+        // (rt_obj*)(x & mask_addr)
         auto p = _b.CreateAddrSpaceCast(f->getArg(0), ptr);
-        _b.CreateRet(_b.CreateIntrinsic(llvm::Intrinsic::ptrmask, { ptr, i64 }, { p, _b.getInt64(mask_payload_obj) }));
+        _b.CreateRet(_b.CreateIntrinsic(llvm::Intrinsic::ptrmask, { ptr, i64 }, { p, _b.getInt64(mask_addr) }));
     });
     define_fn("is_rt_type", ft(i1, { val, i8 }), priv, [&](llvm::Function* f) {
-        // (x & (MASK_SIGNATURE | MASK_PAYLOAD_TYPE)) == (MASK_SIGNATURE_OBJ | expectedType)
+        // (x & (mask_tag | mask_rt_type)) == (tag_obj | expectedType)
         auto arg = toI64(f->getArg(0));
-        auto mask = _b.getInt64(mask_signature | mask_payload_type);
+        auto mask = _b.getInt64(mask_tag | mask_rt_type);
         auto res = _b.CreateAnd(arg, mask, "val.type");
         auto expected = _b.CreateOr(
-            _b.getInt64(mask_signature_obj), _b.CreateZExt(f->getArg(1), _b.getInt64Ty()), "expected"
+            _b.getInt64(tag_obj), _b.CreateZExt(f->getArg(1), _b.getInt64Ty()), "expected"
         );
         _b.CreateRet(_b.CreateICmpEQ(res, expected, "is.obj"));
     });
