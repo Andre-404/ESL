@@ -284,8 +284,8 @@ namespace typedASTParser{
 
         // Misc
         Token syntheticToken(const string& str);
-        void error(const Token token, const string& msg) noexcept(false);
-        void error(const string& message) noexcept(false);
+        void error(const Token& token, string_view msg) noexcept(false);
+        void error(string_view message) noexcept(false);
         vector<std::variant<double, bool, void*, string>> getCaseConstants(vector<Token>& constants);
         string computeFullSymbol(const string& symbol, const AST::ast_module& unit);
 

@@ -61,7 +61,7 @@ struct Span {
     }
 
     // Get the entire line this span is in.
-    std::string_view getLine() const {
+    string_view getLine() const {
         int lineStart = start;
         while(lineStart >= 0 && sourceFile->sourceFile[lineStart] != '\n') lineStart--;
         lineStart++;
@@ -69,7 +69,7 @@ struct Span {
         while(lineEnd < sourceFile->sourceFile.size() && sourceFile->sourceFile[lineEnd] != '\n') lineEnd++;
         lineEnd--;
 
-        return std::string_view(sourceFile->sourceFile.data()+lineStart, lineEnd - lineStart+1);
+        return string_view(sourceFile->sourceFile.data()+lineStart, lineEnd - lineStart+1);
     }
     int computeLine(){
         int i = start;

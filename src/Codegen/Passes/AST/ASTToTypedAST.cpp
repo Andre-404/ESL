@@ -366,7 +366,6 @@ void ASTTransformer::visit(AST::func_literal& expr) {
 void ASTTransformer::visit(AST::name_expr& expr) {
     auto& [moduleAlias, symbol] = expr.name;
     if(!moduleAlias){
-        if(symbol.type == TokenType::THIS && currentClass == nullptr) error(symbol, "Can't use keyword 'this' outside of a class.");
         returnedExpr = readVar(symbol);
         return;
     }
@@ -449,8 +448,6 @@ void ASTTransformer::visit(AST::class_decl& decl) {
     classNodes.insert_or_assign(fullGlobalSymbol, computeClassHierarchy::ClassNode());
 
     if (decl.superclass) {
-        // If a class wants to inherit from a class in another file of the same name, the import has to use an alias, otherwise we get
-        // undefined behavior (eg. class a : a)
         try { // try block because getClassInfo can throw
             auto superclass = getClassInfo(*decl.superclass);
             // Make the class type aware of the inheritance(copies methods and fields)
@@ -683,12 +680,6 @@ void ASTTransformer::visit(AST::case_stmt& _case) {
     //Nothing, everything is handled in visitSwitchStmt
 }
 void ASTTransformer::visit(AST::return_stmt& stmt) {
-    if (current->type == FuncType::TYPE_SCRIPT) {
-        error(stmt.keyword, "Can't return from top-level code.");
-    }
-    else if (current->type == FuncType::TYPE_CONSTRUCTOR) {
-        error(stmt.keyword, "Can't return a value from a constructor.");
-    }
     CFG::exprPtr expr = nullptr;
     if(stmt.expr) expr = evalASTExpr(stmt.expr);
     else expr = std::make_shared<CFG::LiteralExpr>(nullptr, AST::LiteralDebugInfo(Token()));
@@ -1145,13 +1136,13 @@ std::shared_ptr<CFG::InstSet> ASTTransformer::tryResolveThis(AST::set_field_expr
 Token ASTTransformer::syntheticToken(const string& str){
     return Token(TokenType::IDENTIFIER, str);
 }
-void ASTTransformer::error(const Token token, const string& msg) noexcept(false){
+void ASTTransformer::error(const Token& token, string_view msg) noexcept(false){
     errHandler.reportError(msg, token);
     hadError = true;
     throw TransformerException();
 }
-void ASTTransformer::error(const string& message) noexcept(false){
-    errHandler.reportUnrecoverableError("System compile error in '" + curUnit->file->name + "': \n" + message + "\n");
+void ASTTransformer::error(string_view message) noexcept(false){
+    errHandler.reportUnrecoverableError(fmt::format("System compile error in '{}': \n{}\n", curUnit->file->name, message));
     hadError = true;
     throw TransformerException();
 }

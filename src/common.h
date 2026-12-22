@@ -5,10 +5,12 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 using std::string;
+using std::string_view;
 using std::unordered_map;
 using std::vector;
 

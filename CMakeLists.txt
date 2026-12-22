@@ -72,8 +72,7 @@ add_executable(ESL src/main.cpp src/Codegen/compiler.cpp src/ErrorHandling/error
         src/Codegen/DebugEmitter.cpp
         src/Runtime/JIT/JIT.cpp
         src/Runtime/JIT/DebugInfoPlugin.cpp
-        src/Codegen/Passes/AST/ASTOptimization.cpp
-        src/Codegen/Passes/AST/ASTVerifier.cpp
+        src/Codegen/Passes/AST/ast-verifier.cpp
         src/Codegen/Passes/CFG/TypeInference.cpp
         src/Codegen/CompilerParts/ComptimeValues.cpp
         src/Codegen/CompilerParts/RuntimeTypecheck.cpp

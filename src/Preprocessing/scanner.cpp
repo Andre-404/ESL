@@ -1,8 +1,6 @@
 #include "scanner.h"
 #include "../ErrorHandling/errorHandler.h"
-#include <string_view>
 
-using std::string_view;
 using enum TokenType;
 
 static const unordered_map<string_view, TokenType> keyword_types = {
@@ -64,7 +62,7 @@ namespace {
 
         Token make_token(TokenType type) { return Token(Span(_start, _current, _file), type); }
         // Reports msg at the first 'length' characters of the token
-        Token error_token(const string& msg, int length) {
+        Token error_token(string_view msg, int length) {
             _errors.reportError(msg, Token(Span(_start, _start + length, _file), ERROR));
             return make_token(ERROR);
         }

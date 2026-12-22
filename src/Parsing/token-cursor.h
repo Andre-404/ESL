@@ -14,7 +14,7 @@ namespace AST {
     };
 
     // Reports msg at token and returns the exception to throw. Null errors reports nothing
-    parse_error report(errorHandler::ErrorHandler* errors, const Token& token, const string& msg);
+    parse_error report(errorHandler::ErrorHandler* errors, const Token& token, string_view msg);
 
     // Position in a list of tokens
     class token_cursor {
@@ -42,14 +42,14 @@ namespace AST {
             return true;
         }
         // Moves past a token of the given type, anything else is an error
-        const Token& consume(TokenType type, const string& msg);
+        const Token& consume(TokenType type, string_view msg);
 
         // Reads a bracketed group of tokens, brackets included
         vector<Token> token_tree();
         // Reads a bracketed group or a single token
         vector<Token> token_or_tree();
 
-        parse_error error(const Token& token, const string& msg) const { return report(_errors, token, msg); }
+        parse_error error(const Token& token, string_view msg) const { return report(_errors, token, msg); }
         // Skips past the next ';' or up to a token that can start or end a statement
         void sync();
     };

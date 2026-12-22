@@ -18,7 +18,7 @@ void highlightToken(Span span) {
 	File* src = span.sourceFile;
 
 	string lineNumber = std::to_string(span.computeLine());
-	std::string_view line = span.getLine();
+	string_view line = span.getLine();
     std::cout << yellow << src->name << black << ":" << cyan << lineNumber << " | " << black;
 	std::cout << line << std::endl;
 
@@ -54,35 +54,15 @@ void logDefinitionPath(Token token) {
 	logDefinitionPath(macroToken);
 }
 */
-void display(File* src, Span& token, string msg, bool isWarning) {
-	string name = yellow + src->name + black;
-	std::cout << (isWarning ? yellow : red) + "error: " + black + msg + "\n";
-
-	highlightToken(token);
-	std::cout << "\n";
-}
 
 namespace errorHandler {
-    void ErrorHandler::reportWarning(std::string msg, const std::initializer_list<Token> &tokens) {
-        Span hightlight;
-        for(const Token& token : tokens){
-            hightlight.sourceFile = token.str.sourceFile ? token.str.sourceFile : hightlight.sourceFile;
-            hightlight.start = token.str.start < hightlight.start ? token.str.start : hightlight.start;
-            hightlight.end = token.str.end < hightlight.end ? token.str.end : hightlight.end;
-        }
-        warnings.emplace_back(msg, hightlight);
+    void ErrorHandler::reportError(string_view msg, const Token& token) {
+        errors.emplace_back(string(msg), token.str);
     }
-    void ErrorHandler::reportError(std::string msg, const std::initializer_list<Token> &tokens) {
-        Span highlight;
-        highlight.start = -1;
-        for(const Token& token : tokens){
-            highlight.sourceFile = token.str.sourceFile ? token.str.sourceFile : highlight.sourceFile;
-            highlight.start = token.str.start < highlight.start || highlight.start == -1 ? token.str.start : highlight.start;
-            highlight.end = token.str.end > highlight.end ? token.str.end : highlight.end;
-        }
-        errors.emplace_back(msg, highlight);
+    void ErrorHandler::reportWarning(string_view msg, const Token& token) {
+        warnings.emplace_back(string(msg), token.str);
     }
-    void ErrorHandler::reportUnrecoverableError(std::string msg) {
+    void ErrorHandler::reportUnrecoverableError(string_view msg) {
         std::cout<<msg;
         exit(64);
     }
@@ -99,20 +79,17 @@ namespace errorHandler {
         }
         return convertedErrors;
     }
-    void ErrorHandler::displayErrors(){
-        std::sort(errors.begin(), errors.end(), [](Error& err1, Error& err2){
-            return err1.highlightArea.start < err2.highlightArea.start;
+    // Prints the messages in the order they appear in the source
+    static void display(vector<Error>& messages, const string& label) {
+        std::sort(messages.begin(), messages.end(), [](Error& left, Error& right){
+            return left.highlightArea.start < right.highlightArea.start;
         });
-        for(Error& error : errors){
-            display(error.highlightArea.sourceFile, error.highlightArea, error.msg, false);
+        for(Error& message : messages){
+            std::cout << label << black << message.msg << "\n";
+            highlightToken(message.highlightArea);
+            std::cout << "\n";
         }
     }
-    void ErrorHandler::displayWarnings() {
-        std::sort(warnings.begin(), warnings.end(), [](Error& warn1, Error& warn2){
-            return warn1.highlightArea.start < warn2.highlightArea.start;
-        });
-        for(Error& warning : warnings){
-            display(warning.highlightArea.sourceFile, warning.highlightArea, warning.msg, true);
-        }
-    }
+    void ErrorHandler::displayErrors(){ display(errors, red + "error: "); }
+    void ErrorHandler::displayWarnings(){ display(warnings, yellow + "warning: "); }
 }

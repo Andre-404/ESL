@@ -8,8 +8,7 @@
 #include "SemanticAnalysis/semanticAnalyzer.h"
 #include "Codegen/Passes/AST/closureConverter.h"
 #include "Codegen/Passes/AST/ASTToTypedAST.h"
-#include "Codegen/Passes/AST/ASTVerifier.h"
-#include "Codegen/Passes/AST/ASTOptimization.h"
+#include "Codegen/Passes/AST/ast-verifier.h"
 #include "Codegen/Passes/CFG/TypeInference.h"
 
 #if defined(_WIN32) || defined(WIN32)
@@ -61,7 +60,7 @@ int main(int argc, char* argv[]) {
         handler.displayErrors();
         exit(64);
     }
-    AST::remove_dead_code(ASTmodules);
+    handler.displayWarnings();
 
     passes::typedASTParser::ASTTransformer transformer(ASTmodules, handler);
     auto res = transformer.run(AST::find_free_vars(ASTmodules));

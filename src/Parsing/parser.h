@@ -50,7 +50,7 @@ namespace AST {
         // Parses the class after 'new', 'is' or ':', empty if it isn't a name
         std::optional<qualified_name> parse_class_name(precedence min);
         // Parses expressions separated by ',' and the closing token, msg is the error if it's missing
-        vector<ast_node_ptr> parse_expr_list(TokenType close, const string& msg);
+        vector<ast_node_ptr> parse_expr_list(TokenType close, string_view msg);
 
         // In statements.cpp
         ast_node_ptr parse_statement();
@@ -64,7 +64,7 @@ namespace AST {
         vector<ast_node_ptr> parse_statements(auto... ends);
         ast_node_ptr parse_expr_stmt();
         // break, continue or advance, msg is the error if the ';' is missing
-        ast_node_ptr parse_jump(const Token& keyword, const string& msg);
+        ast_node_ptr parse_jump(const Token& keyword, string_view msg);
         ast_node_ptr parse_spawn(const Token& keyword);
         ast_node_ptr parse_if(const Token& keyword);
         ast_node_ptr parse_while(const Token& keyword);

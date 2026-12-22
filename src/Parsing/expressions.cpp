@@ -53,6 +53,10 @@ static const Token* as_identifier(const ast_node_ptr& node) {
     return name && !name->name.module && name->name.ident.type == IDENTIFIER ? &name->name.ident : nullptr;
 }
 
+static bool is_assignable(const ast_node_ptr& node) {
+    return as_identifier(node) || as<field_access_expr>(node) || as<index_expr>(node);
+}
+
 ast_node_ptr parser::expression(precedence min) {
     ast_node_ptr left = parse_prefix(advance());
     while (min < infix_precedence(peek().type)) left = parse_infix(std::move(left), advance());
@@ -95,7 +99,9 @@ ast_node_ptr parser::parse_infix(ast_node_ptr left, const Token& op) {
     switch (op.type) {
         case QUESTIONMARK: return parse_conditional(std::move(left), op);
         case INCREMENT:
-        case DECREMENT: return make_unique<unary_expr>(op, std::move(left), false);
+        case DECREMENT:
+            if (!is_assignable(left)) throw error(op, "Left side is not assignable");
+            return make_unique<unary_expr>(op, std::move(left), false);
         case LEFT_PAREN: return parse_call(std::move(left), op);
         case LEFT_BRACKET: {
             ast_node_ptr index = expression();
@@ -130,7 +136,7 @@ ast_node_ptr parser::parse_meta_var(const Token& dollar) {
     return parser(value, _macros, nullptr).expression();
 }
 
-vector<ast_node_ptr> parser::parse_expr_list(TokenType close, const string& msg) {
+vector<ast_node_ptr> parser::parse_expr_list(TokenType close, string_view msg) {
     vector<ast_node_ptr> exprs;
     if (!check(close)) {
         do exprs.push_back(expression());
@@ -201,7 +207,7 @@ ast_node_ptr parser::parse_assignment(ast_node_ptr left, const Token& op) {
     auto var = as_identifier(left);
     auto field = as<field_access_expr>(left);
     auto index = as<index_expr>(left);
-    if (!var && !field && !index) throw error(op, "Left side is not assignable");
+    if (!is_assignable(left)) throw error(op, "Left side is not assignable");
     // Right to left, a = b = 2 is a = (b = 2)
     ast_node_ptr value = expression();
     // a.b += 2 can't become a.b = a.b + 2, evaluating a could have side effects

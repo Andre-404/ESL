@@ -113,7 +113,7 @@ unique_ptr<class_decl> parser::parse_class(const Token& keyword) {
 
 #pragma region Statements
 
-ast_node_ptr parser::parse_jump(const Token& keyword, const string& msg) {
+ast_node_ptr parser::parse_jump(const Token& keyword, string_view msg) {
     consume(SEMICOLON, msg);
     return make_unique<jump_stmt>(keyword);
 }

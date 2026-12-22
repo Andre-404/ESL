@@ -5,7 +5,7 @@
 using namespace AST;
 using enum TokenType;
 
-parse_error AST::report(errorHandler::ErrorHandler* errors, const Token& token, const string& msg) {
+parse_error AST::report(errorHandler::ErrorHandler* errors, const Token& token, string_view msg) {
     // The scanner already reported the error at an ERROR token
     if (errors && token.type != ERROR) errors->reportError(msg, token);
     return {};
@@ -27,7 +27,7 @@ const Token& token_cursor::advance() {
     return token;
 }
 
-const Token& token_cursor::consume(TokenType type, const string& msg) {
+const Token& token_cursor::consume(TokenType type, string_view msg) {
     if (!check(type)) throw error(peek(), msg);
     return advance();
 }

@@ -9,22 +9,11 @@ namespace errorHandler {
     };
     class ErrorHandler{
     public:
-        ErrorHandler(){
-
-        }
-
-        void reportError(string msg, const std::initializer_list<Token>& tokens);
-        void reportWarning(string msg, const std::initializer_list<Token>& tokens);
-        void reportError(string msg, Token token){
-            reportError(msg, {token});
-        }
-        void reportWarning(string msg, Token token){
-            reportWarning(msg, {token});
-        }
-        void reportUnrecoverableError(string msg);
-        bool hasErrors(){
-            return !errors.empty();
-        }
+        // msg is copied, it only has to live until the call returns
+        void reportError(string_view msg, const Token& token);
+        void reportWarning(string_view msg, const Token& token);
+        void reportUnrecoverableError(string_view msg);
+        bool hasErrors() const { return !errors.empty(); }
 
         vector<string> convertToJSON();
         void displayErrors();
