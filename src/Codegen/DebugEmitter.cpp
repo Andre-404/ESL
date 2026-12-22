@@ -14,17 +14,18 @@ DebugEmitter::DebugEmitter(llvm::Module& module, File& file, bool isOpt){
     types["int32"] = builder->createBasicType("int32", 32, llvm::dwarf::DW_ATE_signed);
 }
 
-void DebugEmitter::addMainFunc(llvm::Function* func){
+void DebugEmitter::addInitFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* func, File& _file){
     // 0th index is for return type
     llvm::DITypeArray typeVec = builder->getOrCreateTypeArray({types["void"], types["ptr"]});
     llvm::DISubroutineType* fnSig = builder->createSubroutineType(typeVec);
-    llvm::DIFile* file = CU->getFile();
+    llvm::DIFile* file = getFile(_file);
     llvm::DISubprogram* debugFunc = builder->createFunction(file, func->getName(), llvm::StringRef(),
                                                             file, 0, fnSig, 0,llvm::DINode::FlagPrototyped,
                                                             llvm::DISubprogram::SPFlagDefinition);
     func->setSubprogram(debugFunc);
-    // Push main entrypoint because all code not in function goes to main
     scopes.push_back(debugFunc);
+    // Immediately set the debug location to avoid emitting debug info for wrong function
+    IRBuilder.SetCurrentDebugLocation(llvm::DILocation::get(debugFunc->getContext(), 0, 0, debugFunc));
 }
 void DebugEmitter::addNewFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* func, types::FunctionType& fnty, Token& location){
     // 0th index is for return type

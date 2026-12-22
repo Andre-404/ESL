@@ -7,7 +7,16 @@ ComputeClassHierarchyPass::ComputeClassHierarchyPass(){
     order = 0;
 }
 
-fastMap<string, std::pair<int, int>> ComputeClassHierarchyPass::run(fastMap<string, ClassNode>& classes){
+fastMap<string, std::pair<int, int>> ComputeClassHierarchyPass::run(const vector<CFG::typed_module_ptr>& modules){
+    fastMap<string, ClassNode> classes;
+    for(auto& module : modules){
+        for(auto& decl : module->declarations){
+            if(decl->type != CFG::NodeType::CLASS_DECL) continue;
+            auto klass = std::static_pointer_cast<CFG::ClassDecl>(decl);
+            classes[klass->fullName];
+            if(!klass->parentClassName.empty()) classes[klass->parentClassName].subclasses.push_back(klass->fullName);
+        }
+    }
     for(auto p : classes){
         if(!visited.contains(p.first)){
             hierarchy[p.first] = dfs(p.first, classes);

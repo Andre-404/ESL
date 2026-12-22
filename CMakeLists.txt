@@ -84,8 +84,12 @@ add_executable(ESL
         src/TypedAST/Types.h
         src/TypedAST/Types.cpp
         src/TypedAST/TypedASTDefs.h
-        src/Codegen/Passes/AST/ASTToTypedAST.h
-        src/Codegen/Passes/AST/ASTToTypedAST.cpp
+        src/Codegen/Passes/TypedAST/link-statements.cpp
+        src/Codegen/Passes/TypedAST/module-builder.cpp
+        src/Codegen/Passes/TypedAST/names.cpp
+        src/Codegen/Passes/TypedAST/natives.cpp
+        src/Codegen/Passes/TypedAST/expressions.cpp
+        src/Codegen/Passes/TypedAST/statements.cpp
         src/Parsing/token-cursor.cpp
         src/Parsing/expressions.cpp
         src/Parsing/statements.cpp

@@ -1,5 +1,6 @@
 #pragma once
-#include "Passes/AST/ASTToTypedAST.h"
+#include "../Includes/unorderedDense.h"
+#include "../TypedAST/TypedASTDefs.h"
 #include "DebugEmitter.h"
 #include "CompilerParts/ComptimeValues.h"
 #include "CompilerParts/RuntimeTypecheck.h"
@@ -69,12 +70,9 @@ namespace compileCore {
 
 class Compiler : public CFG::CFGCodeGen {
 	public:
-		// Passed to the VM, used for highlighting runtime errors, managed by the VM
-		vector<File*> sourceFiles;
-
-		Compiler(vector<File*>& _srcFiles, fastMap<string, std::pair<int, int>>& _classHierarchy,
+		Compiler(File& mainFile, fastMap<string, std::pair<int, int>>& _classHierarchy,
                  fastMap<string, types::tyPtr>& natives, const llvm::DataLayout& DL, errorHandler::ErrorHandler& errHandler);
-        llvm::orc::ThreadSafeModule compile(std::shared_ptr<CFG::Function> _code, string mainFnName);
+        llvm::orc::ThreadSafeModule compile(const vector<CFG::typed_module_ptr>& modules, string mainFnName);
 
 		#pragma region Visitor pattern
         llvm::Value* visitVarDecl(CFG::VarDecl* decl) override;
@@ -141,7 +139,10 @@ class Compiler : public CFG::CFGCodeGen {
         void setupModule(const llvm::DataLayout& DL);
         // Declares both user and native functions
         llvm::Function* declareFunction(const std::shared_ptr<types::FunctionType> fnTy);
-        void createMainEntrypoint(string entrypointName);
+        // Emits everything in the module, returns the function that runs its top-level statements
+        llvm::Function* codegenModule(const CFG::typed_module& module);
+        // Starts the runtime and calls inits
+        void createMainEntrypoint(string entrypointName, const vector<llvm::Function*>& inits);
         void pastAllocas(std::function<void(llvm::IRBuilder<>&)> func);
 
         #pragma region Helpers

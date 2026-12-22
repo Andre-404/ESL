@@ -6,9 +6,10 @@
 #include "Runtime/JIT/JIT.h"
 #include "llvm/Support/TargetSelect.h"
 #include "SemanticAnalysis/semanticAnalyzer.h"
-#include "Codegen/Passes/AST/ASTToTypedAST.h"
 #include "Codegen/Passes/AST/ast-verifier.h"
+#include "Codegen/Passes/TypedAST/build-modules.h"
 #include "Codegen/Passes/CFG/TypeInference.h"
+#include "Codegen/Passes/computeClassHierarchy.h"
 
 #if defined(_WIN32) || defined(WIN32)
 #include <windows.h>
@@ -61,15 +62,14 @@ int main(int argc, char* argv[]) {
     }
     handler.displayWarnings();
 
-    passes::typedASTParser::ASTTransformer transformer(ASTmodules, handler);
-    auto res = transformer.run();
+    auto modules = CFG::build_modules(ASTmodules, handler);
     if(handler.hasErrors()){
         handler.displayErrors();
         exit(64);
     }
     TypeInferencePass pass;
-    pass.run(res, true);
-    auto classes = transformer.getClassHierarchy();
+    pass.run(modules, true);
+    auto classes = passes::computeClassHierarchy::ComputeClassHierarchyPass().run(modules);
     if (handler.hasErrors()) {
         handler.displayErrors();
         exit(64);
@@ -80,9 +80,9 @@ int main(int argc, char* argv[]) {
     llvm::InitializeNativeTargetAsmParser();
     llvm::InitializeNativeTargetDisassembler();
     ESLJIT::createJIT();
-    compileCore::Compiler compiler(res.second, classes, transformer.getNativeFuncTypes(),
+    compileCore::Compiler compiler(*modules.back()->file, classes, CFG::native_functions(),
                                    ESLJIT::getJIT().getDL(), handler);
-    ESLJIT::getJIT().addIRModule(std::move(compiler.compile(std::move(res.first), "func.main")));
+    ESLJIT::getJIT().addIRModule(std::move(compiler.compile(modules, "func.main")));
     MainFn mainFuncPtr = ESLJIT::getJIT().getMainFunc();
     mainFuncPtr(0, nullptr);
     return 0;

@@ -260,12 +260,19 @@ bool TypeInferencePass::func_complete(tyPtr func) {
     return typeFlagMatch(func, TypeFlag::FUNCTION) ? _processed_funcs.contains(std::reinterpret_pointer_cast<FunctionType>(func)) : false;
 }
 
-void TypeInferencePass::run(std::pair<std::shared_ptr<CFG::Function>, vector<File*>>& main_fn, bool should_print) {
+void TypeInferencePass::run(const vector<CFG::typed_module_ptr>& modules, bool should_print) {
     _cur_stmt = nullptr;
     CFGPrinter p;
-    for (const auto& stmt : main_fn.first->block.stmts) {
-        stmt->accept(this);
-        if (should_print) stmt->accept(reinterpret_cast<CFG::CFGVisitor *>(&p));
+    auto infer = [&](const auto& nodes) {
+        for (const auto& node : nodes) {
+            node->accept(this);
+            if (should_print) node->accept(reinterpret_cast<CFG::CFGVisitor *>(&p));
+        }
+    };
+    for (const auto& module : modules) {
+        infer(module->globals);
+        infer(module->declarations);
+        infer(module->init->block.stmts);
     }
 }
 

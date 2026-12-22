@@ -619,6 +619,9 @@ namespace CFG{
     struct Function{
         Block block;
         vector<shared_ptr<VarDecl>> args;
+        // First ptr is pointer to the VarDecl from an outer function to store to the closure(can be local/freevar),
+        // second is to the VarDecl used inside this function
+        vector<std::pair<shared_ptr<VarDecl>, shared_ptr<VarDecl>>> freevars;
         shared_ptr<types::FunctionType> fnTy;
         string name;
 
@@ -635,16 +638,11 @@ namespace CFG{
     class CreateClosureExpr : public TypedExpr{
     public:
         std::shared_ptr<Function> fn;
-        // First ptr is pointer to the VarDecl from an outer function to store to the closure(can be local/freevar),
-        // second is to the VarDecl used inside this function
-        vector<std::pair<shared_ptr<VarDecl>, shared_ptr<VarDecl>>> freevars;
         AST::FuncLiteralDebugInfo dbgInfo;
 
-        CreateClosureExpr(std::shared_ptr<Function> _fn, vector<std::pair<shared_ptr<VarDecl>, shared_ptr<VarDecl>>> _freevars,
-                          AST::FuncLiteralDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
+        CreateClosureExpr(std::shared_ptr<Function> _fn, AST::FuncLiteralDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             fn = _fn;
             exprType = types::getBasicType(types::TypeFlag::ANY);
-            freevars = _freevars;
             type = NodeType::CLOSURE;
         }
         ~CreateClosureExpr() {};
@@ -758,10 +756,8 @@ namespace CFG{
         Block elseBlock;
         AST::IfStmtDebugInfo dbgInfo;
 
-        IfStmt(exprPtr _cond, Block _thenBlock, Block _elseBlock, AST::IfStmtDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
+        IfStmt(exprPtr _cond, AST::IfStmtDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             cond = _cond;
-            thenBlock = _thenBlock;
-            elseBlock = _elseBlock;
             type = NodeType::IF;
         }
         ~IfStmt() {};
@@ -780,9 +776,8 @@ namespace CFG{
         exprPtr afterLoopExpr;
         AST::WhileStmtDebugInfo dbgInfo;
 
-        WhileStmt(exprPtr _cond, Block _loopBody, AST::WhileStmtDebugInfo _dbgInfo, exprPtr _afterLoopExpr = nullptr) : dbgInfo(_dbgInfo){
+        WhileStmt(exprPtr _cond, AST::WhileStmtDebugInfo _dbgInfo, exprPtr _afterLoopExpr = nullptr) : dbgInfo(_dbgInfo){
             cond = _cond;
-            loopBody = _loopBody;
             afterLoopExpr = _afterLoopExpr;
             type = NodeType::WHILE;
         }
@@ -801,19 +796,14 @@ namespace CFG{
         // Each constant has a literal and the index of the case it leads to
         // No constant leads to defaultCase
         vector<std::pair<std::variant<double, bool, void*, string>, int>> constants;
-        int defaultCaseBlockNum;
+        // -1 without a default case
+        int defaultCaseBlockNum = -1;
         vector<Block> cases;
         AST::SwitchStmtDebugInfo dbgInfo;
-        bool containsStrings;
+        bool containsStrings = false;
 
-        SwitchStmt(exprPtr _cond, vector<std::pair<std::variant<double, bool, void*, string>, int>> _constants,
-                   vector<Block> _cases, int _defaultCaseBlockNum, bool _containsStrings, AST::SwitchStmtDebugInfo _dbgInfo)
-            : dbgInfo(_dbgInfo){
+        SwitchStmt(exprPtr _cond, AST::SwitchStmtDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             cond = _cond;
-            constants = _constants;
-            cases = _cases;
-            defaultCaseBlockNum = _defaultCaseBlockNum;
-            containsStrings = _containsStrings;
             type = NodeType::SWITCH;
         }
         ~SwitchStmt() {};
@@ -841,9 +831,7 @@ namespace CFG{
     class ClassDecl : public CFGNode{
     public:
         // Privates are prefixed with "priv."
-        // Int is index of that field/method after linearization
-        // For fields index is into array in ObjInstance, and methods index is index into methods array of ObjClass
-        std::unordered_map<string, int> fields;
+        // Int is index into methods array of ObjClass
         std::unordered_map<string, std::pair<ClassMethod, int>> methods;
         std::shared_ptr<types::ClassType> classType;
         string parentClassName; // Used for chaining classes to implement 'instanceof' operator
@@ -853,14 +841,12 @@ namespace CFG{
         // Name is contained in dbgInfo
         AST::ClassDeclDebugInfo dbgInfo;
 
-        ClassDecl(std::shared_ptr<types::ClassType> ty, AST::ClassDeclDebugInfo _dbgInfo, string _fullName,
-                  string _parentClassName, std::unordered_map<string, int>& _fields,
-                  std::unordered_map<string, std::pair<ClassMethod, int>>& _methods) : dbgInfo(_dbgInfo){
+        ClassDecl(std::shared_ptr<types::ClassType> ty, AST::ClassDeclDebugInfo _dbgInfo,
+                  std::unordered_map<string, std::pair<ClassMethod, int>> _methods) : dbgInfo(_dbgInfo){
             classType = ty;
-            parentClassName = _parentClassName;
-            fields = _fields;
             methods = _methods;
-            fullName = _fullName;
+            fullName = ty->name;
+            if(ty->parent) parentClassName = ty->parent->name;
             type = NodeType::CLASS_DECL;
         }
         ~ClassDecl() {};
@@ -869,10 +855,6 @@ namespace CFG{
         }
         llvm::Value* codegen(CFGCodeGen* vis) override{
             return vis->visitClassDecl(this);
-        }
-        void inherit(std::shared_ptr<ClassDecl> parent){
-            methods = parent->methods;
-            fields = parent->fields;
         }
     };
     class InstGet : public TypedExpr{
@@ -934,7 +916,7 @@ namespace CFG{
         Token location;
         // Variables to pop from the variable map
         vector<uInt64> toPop;
-        ScopeEdge(ScopeEdgeType _ty, Token& _location, vector<uInt64> _toPop){
+        ScopeEdge(ScopeEdgeType _ty, const Token& _location, vector<uInt64> _toPop){
             edgeType = _ty;
             location = _location;
             toPop = _toPop;
@@ -948,4 +930,23 @@ namespace CFG{
             return vis->visitScopeBlock(this);
         }
     };
+
+    // What a top-level name refers to, functions are variables
+    using symbol = std::variant<shared_ptr<VarDecl>, shared_ptr<types::ClassType>>;
+
+    // Typed AST of one ast_module
+    struct typed_module {
+        File* file;
+        // Dotted module name
+        string name;
+        // One for each function too
+        vector<shared_ptr<VarDecl>> globals;
+        // Functions and classes, each one only uses itself and the ones before it
+        vector<nodePtr> declarations;
+        // Top-level statements
+        shared_ptr<Function> init;
+        // The `pub` names
+        std::unordered_map<string, symbol> exports;
+    };
+    using typed_module_ptr = std::unique_ptr<typed_module>;
 }

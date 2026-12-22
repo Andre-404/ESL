@@ -1,5 +1,5 @@
 #pragma once
-#include "../../TypedAST/Types.h"
+#include "../../TypedAST/TypedASTDefs.h"
 #include "../../Includes/unorderedDense.h"
 
 namespace passes {
@@ -19,7 +19,7 @@ namespace passes {
         public:
             ComputeClassHierarchyPass();
             bool hadError;
-            fastMap<string, std::pair<int, int>> run(fastMap<string, ClassNode>& classes);
+            fastMap<string, std::pair<int, int>> run(const vector<CFG::typed_module_ptr>& modules);
         private:
             fastSet<string> visited;
             fastMap<string, std::pair<int, int>> hierarchy;

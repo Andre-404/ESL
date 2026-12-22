@@ -19,7 +19,7 @@ namespace compileCore{
     public:
         DebugEmitter() {}
         DebugEmitter(llvm::Module& module, File& mainModule, bool isOpt);
-        void addMainFunc(llvm::Function* func);
+        void addInitFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* func, File& file);
         void addNewFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* func, types::FunctionType& fnty, Token& location);
         void addScope(llvm::IRBuilder<>& IRBuilder, Token& location);
         void popScope(llvm::IRBuilder<>& IRBuilder, Token& location);

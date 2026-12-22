@@ -1,0 +1,144 @@
+#include "module-builder.h"
+#include "../../../ErrorHandling/errorHandler.h"
+#include "../../../Includes/fmt/format.h"
+
+using namespace AST;
+using namespace CFG;
+using std::make_shared;
+
+#pragma region Variables
+
+void module_builder::declare(const Token& name) {
+    // The verifier has already checked top-level names for duplicates
+    if (is_top_level()) _symbols.insert_or_assign(name.getLexeme(), var_ptr());
+    else if (!_func->scopes.back().emplace(name.getLexeme(), nullptr).second)
+        _errors.reportError("Already a variable with this name in this scope.", name);
+}
+
+var_ptr module_builder::define(const Token& keyword, const Token& name, VarType type) {
+    auto var = make_shared<VarDecl>(type);
+    var->dbgInfo = VarDeclDebugInfo(keyword, name);
+    if (type == VarType::LOCAL) _func->scopes.back().insert_or_assign(name.getLexeme(), var);
+    else {
+        _symbols.insert_or_assign(name.getLexeme(), var);
+        _module->globals.push_back(var);
+    }
+    return var;
+}
+
+// Stands for a variable that an error was reported for
+static var_ptr placeholder() {
+    return make_shared<VarDecl>(VarType::LOCAL);
+}
+
+var_ptr module_builder::check_initialized(const var_ptr& var, const Token& name) {
+    if (var) return var;
+    _errors.reportError(fmt::format("Trying to access variable '{}' before it's initialized.", name.getLexeme()), name);
+    return placeholder();
+}
+
+var_ptr module_builder::find_local(function& func, const Token& name) {
+    string str = name.getLexeme();
+    for (auto scope = func.scopes.rbegin(); scope != func.scopes.rend(); ++scope)
+        if (auto it = scope->find(str); it != scope->end()) return check_initialized(it->second, name);
+
+    var_ptr outer = func.enclosing ? find_local(*func.enclosing, name) : nullptr;
+    if (!outer) return nullptr;
+    auto inner = make_shared<VarDecl>(VarType::LOCAL);
+    func.code->freevars.emplace_back(outer, inner);
+    func.scopes.front().emplace(str, inner);
+    return inner;
+}
+
+var_ptr module_builder::find_global(const qualified_name& name) {
+    auto found = find_symbol(name);
+    if (!found) return name.module ? placeholder() : nullptr;
+    if (auto var = std::get_if<var_ptr>(found)) return check_initialized(*var, name.ident);
+    _errors.reportError("Classes aren't first class values.", name.ident);
+    return placeholder();
+}
+
+// Locals hide members of the class, which hide top-level names, which hide native functions
+exprPtr module_builder::read_var(const qualified_name& name) {
+    auto& [module, ident] = name;
+    VarReadDebugInfo dbg(ident);
+    if (!module) {
+        if (auto var = find_local(*_func, ident)) return make_shared<VarRead>(var, dbg);
+        if (string key = find_member(ident, false); !key.empty())
+            return make_shared<InstGet>(implicit_this(ident), key, InstGetDebugInfo(ident, Token()));
+    }
+    if (auto var = find_global(name)) return make_shared<VarRead>(var, dbg);
+
+    string str = ident.getLexeme();
+    auto native = native_functions().find(str);
+    if (native != native_functions().end()) return make_shared<VarReadNative>(str, native->second, dbg);
+    _errors.reportError(fmt::format("'{}' doesn't match any declared variable name or native function name.", str), ident);
+    return nil_literal();
+}
+
+#pragma endregion
+
+#pragma region Top-level names
+
+const symbol* module_builder::find_symbol(const qualified_name& name) {
+    string str = name.ident.getLexeme();
+    auto find = [&](auto& table) {
+        auto it = table.find(str);
+        return it == table.end() ? nullptr : &it->second;
+    };
+    if (!name.module) {
+        if (auto found = find(_symbols)) return found;
+        auto it = _ast.imported_names.find(str);
+        return it == _ast.imported_names.end() ? nullptr : find(_finished.at(it->second)->exports);
+    }
+    auto it = _ast.aliases.find(name.module->getLexeme());
+    if (it == _ast.aliases.end()) {
+        _errors.reportError("Module alias doesn't exist.", *name.module);
+        return nullptr;
+    }
+    auto found = find(_finished.at(it->second)->exports);
+    if (!found) _errors.reportError(fmt::format("Module '{}' doesn't export '{}'.", it->second->name, str), name.ident);
+    return found;
+}
+
+class_ptr module_builder::find_class(const qualified_name& name) {
+    auto found = find_symbol(name);
+    if (auto klass = found ? std::get_if<class_ptr>(found) : nullptr) return *klass;
+    // find_symbol reports a missing name only if it has a module
+    if (found || !name.module) _errors.reportError("Class doesn't exist.", name.ident);
+    return make_shared<types::ClassType>();
+}
+
+#pragma endregion
+
+#pragma region Class members
+
+string module_builder::find_member(const Token& name, bool is_store) {
+    if (!_class) return "";
+    string keys[] = { member_key(name.getLexeme(), true), member_key(name.getLexeme(), false) };
+    for (auto& key : keys) if (_class->fields.contains(key)) return key;
+    for (auto& key : keys) {
+        if (!_class->methods.contains(key)) continue;
+        if (is_store) _errors.reportError("Tried assigning to a method, which is forbidden.", name);
+        return key;
+    }
+    return "";
+}
+
+string module_builder::field_key(const ast_node_ptr& object, const Token& field, bool is_store) {
+    if (!is_this(object)) return field.getLexeme();
+    string key = find_member(field, is_store);
+    if (key.empty()) {
+        string class_name = _class->name.substr(_class->name.rfind('.') + 1);
+        _errors.reportError(fmt::format("Class '{}' doesn't contain this symbol", class_name), field);
+    }
+    return key;
+}
+
+exprPtr module_builder::implicit_this(const Token& member) {
+    if (_func->kind == function_kind::function) _errors.reportError(
+        fmt::format("Cannot access fields without 'this' within a closure, use this.{}", member.getLexeme()), member);
+    return read_var({ {}, Token(TokenType::IDENTIFIER, "this") });
+}
+
+#pragma endregion

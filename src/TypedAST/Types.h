@@ -49,12 +49,10 @@ namespace types{
         int argCount;
         tyPtr retType; //Possible return types
         vector<tyPtr> paramTypes;
-        bool isClosure;
 
-        FunctionType(const int _argCount, const tyPtr _retType, const bool _isClosure){
+        FunctionType(const int _argCount, const tyPtr _retType){
             argCount = _argCount;
             retType = _retType;
-            isClosure = _isClosure;
             type = TypeFlag::FUNCTION;
         }
     };
@@ -78,13 +76,15 @@ namespace types{
         string name;
         // Key in methods of the constructor new calls: the class' own, else the closest ancestor's
         string ctor;
+        std::shared_ptr<ClassType> parent;
 
         // Fields and methods get filled up from the outside
         ClassType(){
             type = TypeFlag::CLASS;
         }
 
-        void inherit(const std::shared_ptr<ClassType> parent){
+        void inherit(const std::shared_ptr<ClassType> _parent){
+            parent = _parent;
             methods = parent->methods;
             fields = parent->fields;
         }

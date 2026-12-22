@@ -22,7 +22,7 @@ static void store_val(runtime_bridge& br, llvm::Value* slot, llvm::Value* val, b
               nonRef ? slot_kind::non_ref_val : slot_kind::val).store(val);
 }
 
-Compiler::Compiler(vector<File*>& _srcFiles, fastMap<string, std::pair<int, int>>& _classHierarchy,
+Compiler::Compiler(File& mainFile, fastMap<string, std::pair<int, int>>& _classHierarchy,
                    fastMap<string, types::tyPtr>& natives, const llvm::DataLayout& DL, errorHandler::ErrorHandler& errHandler) :
         errHandler(errHandler),
         ctx(std::make_unique<llvm::LLVMContext>()),
@@ -34,37 +34,20 @@ Compiler::Compiler(vector<File*>& _srcFiles, fastMap<string, std::pair<int, int>
         _rt(builder, _tyhelp, _ct, _bridge),
         _inst_builder(builder, _tyhelp, _ct, _rt, _bridge, errHandler) {
 
-    sourceFiles = _srcFiles;
-
     setupModule(DL);
-    debugEmitter = DebugEmitter(*curModule, *sourceFiles.back(), true);
+    debugEmitter = DebugEmitter(*curModule, mainFile, true);
     generateNativeFuncs(natives);
 }
 
-llvm::orc::ThreadSafeModule Compiler::compile(std::shared_ptr<CFG::Function> _code, string mainFnName){
-    createMainEntrypoint(mainFnName);
+llvm::orc::ThreadSafeModule Compiler::compile(const vector<CFG::typed_module_ptr>& modules, string mainFnName){
+    vector<llvm::Function*> inits;
     try {
-        for (auto stmt: _code->block.stmts) {
-            stmt->codegen(this); // Codegen of statements returns nullptr, so we can safely discard it
-        }
+        for (auto& module : modules) inits.push_back(codegenModule(*module));
     }catch(CompilerError err){
         errHandler.displayErrors();
         exit(64);
     }
-    // Get all string constants into gc
-    pastAllocas([this](auto& tb)  {
-        auto val = tb.CreateIntrinsic(tb.getPtrTy(), llvm::Intrinsic::frameaddress, {tb.getInt32(0)});
-        auto res = tb.CreateCall(safeGetFunc("gc_init"), {_bridge.gc_flag()});
-        tb.CreateCall(safeGetFunc("thd_init"), { val, res, llvm::ConstantPointerNull::get(tb.getPtrTy()) });
-        for(auto strObj : _ct.ESL_strings()) {
-            tb.CreateCall(safeGetFunc("intern_str"), { strObj });
-        }
-    });
-    // Ends the main function
-    builder.CreateCall(safeGetFunc("thd_destruct"));
-    builder.CreateCall(safeGetFunc("end_program"));
-    builder.CreateRetVoid();
-    llvm::verifyFunction(*inProgressFuncs.top().fn);
+    createMainEntrypoint(mainFnName, inits);
     llvm::verifyModule(*curModule, &llvm::errs());
     llvm::errs()<<"--------------------Unoptimized module--------------------\n";
 #ifdef COMPILER_DEBUG
@@ -601,8 +584,8 @@ llvm::Value* Compiler::visitCreateClosureExpr(CFG::CreateClosureExpr* expr) {
 
     // Essentially copies all freevars out of the closure env and onto the machine stack
     RtClosure cl = _bridge.closure(inProgressFuncs.top().fn->getArg(0));
-    for(int i = 0; i < expr->freevars.size(); i++){
-        auto& freevar = expr->freevars[i];
+    for(int i = 0; i < expr->fn->freevars.size(); i++){
+        auto& freevar = expr->fn->freevars[i];
         llvm::Value* tmp = cl.env(i).load();
         auto var = builder.CreateAlloca(_tyhelp.getESLValType(), builder.getInt32(1));
         builder.CreateStore(tmp, var);
@@ -623,22 +606,22 @@ llvm::Value* Compiler::visitCreateClosureExpr(CFG::CreateClosureExpr* expr) {
     builder.SetInsertPoint(&inProgressFuncs.top().fn->back());
 
     // Every function is converted to a closure(if even it has 0 freevars for ease of use when calling)
-    // If expr->freevars.size() is 0 then no array for freevars is allocated
+    // If expr->fn->freevars.size() is 0 then no array for freevars is allocated
     auto closure = RtClosure::from_raw(
         _bridge,
         builder.CreateCall(safeGetFunc("create_closure"), {
             llvm::ConstantExpr::getBitCast(lambda, builder.getPtrTy()),
             builder.getInt8(expr->fn->args.size()),
             _ct.createConstStr(expr->fn->name),
-            builder.getInt32(expr->freevars.size())
+            builder.getInt32(expr->fn->freevars.size())
         },
         "closure"
     ));
 
     // The env comes back zeroed
     // Freevars are gathered after switching to the enclosing function
-    for(int i = 0; i < expr->freevars.size(); i++){
-        auto& freevar = expr->freevars[i];
+    for(int i = 0; i < expr->fn->freevars.size(); i++){
+        auto& freevar = expr->fn->freevars[i];
         // Freevars are on the stack so a plain load is fine
         auto val = builder.CreateLoad(_tyhelp.getESLValType(), variables.at(freevar.first->uuid));
         closure.env(i).store(val);
@@ -836,7 +819,7 @@ llvm::Value* Compiler::visitClassDecl(CFG::ClassDecl* stmt) {
     llvm::Constant* methodArrPtr = llvm::ConstantExpr::getInBoundsGetElementPtr(obj->getType(), klass,
         llvm::ArrayRef<llvm::Constant*>({builder.getInt32(0), builder.getInt32(1)}));
     // Associates a full class name with the class object and its field template
-    classes[stmt->fullName] = Class(klass, _inst_builder.createFieldTemplate(stmt->fields.size()),
+    classes[stmt->fullName] = Class(klass, _inst_builder.createFieldTemplate(fieldsLen),
         stmt->classType, methods, methodArrPtr);
 
     for(auto& [mName, method] : stmt->methods)
@@ -932,33 +915,45 @@ llvm::Function* Compiler::declareFunction(const std::shared_ptr<types::FunctionT
     return tmp;
 }
 
-void Compiler::createMainEntrypoint(string entrypointName){
-    // Create internal entrypoint function, takes in the thread data ptr
-    llvm::FunctionType* entryFT = llvm::FunctionType::get(builder.getVoidTy(),false);
-    auto entryFn = llvm::Function::Create(entryFT, llvm::Function::PrivateLinkage, "entrypoint", curModule.get());
-    _tyhelp.set_fn_attrs(entryFn);
-    entryFn->setGC("statepoint-example");
-    entryFn->addFnAttr(llvm::Attribute::AttrKind::NoInline);
-    debugEmitter.addMainFunc(entryFn);
-    // Create the runtime entrypoint that calls the internal entrypoint
+llvm::Function* Compiler::codegenModule(const CFG::typed_module& module){
+    llvm::FunctionType* FT = llvm::FunctionType::get(builder.getVoidTy(),false);
+    auto init = llvm::Function::Create(FT, llvm::Function::PrivateLinkage, module.init->name, curModule.get());
+    _tyhelp.set_fn_attrs(init);
+    init->setGC("statepoint-example");
+    init->addFnAttr(llvm::Attribute::AttrKind::NoInline);
+    debugEmitter.addInitFunc(builder, init, *module.file);
+
+    builder.SetInsertPoint(llvm::BasicBlock::Create(*ctx, "entry", init));
+    inProgressFuncs.emplace(init);
+    // Codegen of statements returns nullptr, so we can safely discard it
+    for (auto& var : module.globals) var->codegen(this);
+    for (auto& decl : module.declarations) decl->codegen(this);
+    for (auto& stmt : module.init->block.stmts) stmt->codegen(this);
+    builder.CreateRetVoid();
+    inProgressFuncs.pop();
+    return init;
+}
+
+void Compiler::createMainEntrypoint(string entrypointName, const vector<llvm::Function*>& inits){
     llvm::FunctionType* FT = llvm::FunctionType::get(builder.getInt32Ty(),{builder.getInt32Ty(), builder.getPtrTy()}, false);
-    auto tmpfn = llvm::Function::Create(FT, llvm::Function::ExternalLinkage, entrypointName, curModule.get());
-    _tyhelp.set_fn_attrs(tmpfn);
-    tmpfn->setGC("statepoint-example");
+    auto fn = llvm::Function::Create(FT, llvm::Function::ExternalLinkage, entrypointName, curModule.get());
+    _tyhelp.set_fn_attrs(fn);
+    fn->setGC("statepoint-example");
+    builder.SetInsertPoint(llvm::BasicBlock::Create(*ctx, "entry", fn));
+    builder.SetCurrentDebugLocation(llvm::DebugLoc());
 
-    llvm::BasicBlock* BB = llvm::BasicBlock::Create(*ctx, "entry", tmpfn);
-    builder.SetInsertPoint(BB);
-
-    builder.CreateCall(entryFn);
+    auto val = builder.CreateIntrinsic(builder.getPtrTy(), llvm::Intrinsic::frameaddress, {builder.getInt32(0)});
+    auto res = builder.CreateCall(safeGetFunc("gc_init"), {_bridge.gc_flag()});
+    builder.CreateCall(safeGetFunc("thd_init"), { val, res, llvm::ConstantPointerNull::get(builder.getPtrTy()) });
+    // Get all string constants into gc
+    for(auto strObj : _ct.ESL_strings()) {
+        builder.CreateCall(safeGetFunc("intern_str"), { strObj });
+    }
+    for(auto init : inits) builder.CreateCall(init);
+    builder.CreateCall(safeGetFunc("thd_destruct"));
+    builder.CreateCall(safeGetFunc("end_program"));
     builder.CreateCall(safeGetFunc("exit"), builder.getInt32(0));
     builder.CreateRet(builder.getInt32(0));
-    llvm::verifyFunction(*tmpfn);
-
-    // Setup to start writing to internal entrypoint
-    entryFn->setGC("statepoint-example");
-    BB = llvm::BasicBlock::Create(*ctx, "entry", entryFn);
-    builder.SetInsertPoint(BB);
-    inProgressFuncs.emplace(entryFn);
 }
 
 void Compiler::pastAllocas(std::function<void(llvm::IRBuilder<>&)> func) {

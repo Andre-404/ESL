@@ -29,8 +29,7 @@ public:
         _cur_stmt = nullptr;
         _cur_fn = nullptr;
     }
-    void run(std::pair<std::shared_ptr<CFG::Function>, vector<File*>>& main_fn, bool should_print);
-
+    void run(const vector<CFG::typed_module_ptr>& modules, bool should_print);
 
     void visitVarDecl(CFG::VarDecl* decl) override;
     void visitVarRead(CFG::VarRead* expr) override;
