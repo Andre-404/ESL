@@ -1,6 +1,7 @@
 #pragma once
 #include "llvm/IR/IRBuilder.h"
 #include "../../Runtime/Objects/objects.h"
+#include "../../TypedAST/types.h"
 
 // The layouts themselves live in runtime_bridge, which checks them against the real C++ types at
 // startup
@@ -28,10 +29,14 @@ enum class slot_kind : uint8_t {
     plain,  // Never a reference to a managed object
     val,    // An ESL Value, which can be a NaN-boxed reference
     ptr,    // A raw pointer to a managed object
-    // A val slot written with a Value that is never a reference (number, bool, nil). Loads still go
-    // through gc_read_val, the store is the atomic one gc_store_val does for such a Value
+    // An ESL Value that's known to not be a reference: accessed atomically like val, but without the barriers
     non_ref_val,
 };
+
+// Kind of a slot that holds a Value of this type
+inline slot_kind value_slot(const types::type& ty) {
+    return ty.subset_of(types::NUMBER | types::BOOL | types::NIL) ? slot_kind::non_ref_val : slot_kind::val;
+}
 
 // Carries its own alignment because LLVM rejects atomic accesses that don't have one
 class field_ref {
@@ -201,8 +206,9 @@ public:
 
     field_ref klass_ref() const;  // the slot itself
     CompClass klass() const;      // loads it and hands back the handle
-    field_ref fields(llvm::Value* idx) const;
-    field_ref fields(unsigned idx) const;
+    // kind can only be val or non_ref_val
+    field_ref fields(llvm::Value* idx, slot_kind kind = slot_kind::val) const;
+    field_ref fields(unsigned idx, slot_kind kind = slot_kind::val) const;
 };
 
 // object::comp_class — compiler-emitted, the method array (each closure aligned to 16 bytes)

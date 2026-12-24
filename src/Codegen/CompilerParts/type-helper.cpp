@@ -1,12 +1,11 @@
-#include "TypeHelper.h"
+#include "type-helper.h"
 #include "RuntimeBridge.h"
 
 
-TypeHelper::TypeHelper(llvm::IRBuilder<>& b, runtime_bridge& bridge, const ankerl_map<std::string, std::pair<int, int>>& _hierarchy)
+TypeHelper::TypeHelper(llvm::IRBuilder<>& b, runtime_bridge& bridge)
     : _b(b), _bridge(bridge) {
     _func_attrs.push_back(llvm::Attribute::get(_b.getContext(), "uwtable", "sync"));
     _func_attrs.push_back(llvm::Attribute::get(_b.getContext(), "no-trapping-math", "true"));
-    _class_hierarchy = _hierarchy;
 }
 
 // All of these functions are noops but are needed because of llvms type system
@@ -51,15 +50,20 @@ void TypeHelper::set_fn_attrs(llvm::Function* fn) const {
     for(const auto& attr : _func_attrs) fn->addFnAttr(attr);
 }
 
-llvm::Function* TypeHelper::ty_to_fn(const types::tyPtr& ty) const {
-    if (_fn_type_mapping.contains(ty)) return _fn_type_mapping.at(ty);
-    return nullptr;
+llvm::Function* TypeHelper::function(const types::FunctionType& ty) {
+    auto& fn = _functions[&ty];
+    if (fn) return fn;
+    fn = llvm::Function::Create(getFuncType(ty.params.size()), llvm::Function::PrivateLinkage, ty.name, _bridge.mod());
+    set_fn_attrs(fn);
+    fn->setGC("statepoint-example");
+    return fn;
 }
 
-void TypeHelper::add_fn_mapping(const types::tyPtr& ty, llvm::Function* fn) {
-    _fn_type_mapping[ty] = fn;
+llvm::Function* TypeHelper::closure_entry(const types::FunctionType& ty) {
+    auto method = _methods.find(&ty);
+    return method == _methods.end() ? function(ty) : method->second.checked;
 }
 
-std::pair<int, int> TypeHelper::class_hierarchy(const std::string& classname) const {
-    return _class_hierarchy.at(classname);
+void TypeHelper::add_method(const types::FunctionType& ty, llvm::Function* checked, llvm::Constant* closure) {
+    _methods.insert_or_assign(&ty, method { checked, closure });
 }

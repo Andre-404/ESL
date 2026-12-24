@@ -2,14 +2,14 @@
 #include <filesystem>
 #include "ErrorHandling/errorHandler.h"
 #include "Parsing/modules.h"
-#include "Codegen/compiler.h"
+#include "Codegen/checked-compiler.h"
 #include "Runtime/JIT/JIT.h"
 #include "llvm/Support/TargetSelect.h"
 #include "SemanticAnalysis/semanticAnalyzer.h"
 #include "Codegen/Passes/AST/ast-verifier.h"
 #include "Codegen/Passes/TypedAST/build-modules.h"
-#include "Codegen/Passes/CFG/TypeInference.h"
-#include "Codegen/Passes/computeClassHierarchy.h"
+#include "Codegen/Passes/CFG/infer-types.h"
+#include "Codegen/Passes/CFG/cfg-printer.h"
 
 #if defined(_WIN32) || defined(WIN32)
 #include <windows.h>
@@ -25,6 +25,11 @@ static void windowsSetTerminalProcessing(){
 };
 #endif
 
+template<class compiler>
+static auto compile(const vector<CFG::typed_module_ptr>& modules) {
+    return compiler(*modules.back()->file, CFG::native_functions(), ESLJIT::getJIT().getDL()).compile(modules, "func.main");
+}
+
 int main(int argc, char* argv[]) {
     string path;
     string flag;
@@ -35,7 +40,7 @@ int main(int argc, char* argv[]) {
 #else
     path = string(argv[1]);
 #endif
-    flag = "-jit";
+    flag = argc > 2 ? argv[2] : "-jit";
 #else
     if(argc == 2) {
         path = string(argv[1]);
@@ -67,22 +72,16 @@ int main(int argc, char* argv[]) {
         handler.displayErrors();
         exit(64);
     }
-    TypeInferencePass pass;
-    pass.run(modules, true);
-    auto classes = passes::computeClassHierarchy::ComputeClassHierarchyPass().run(modules);
-    if (handler.hasErrors()) {
-        handler.displayErrors();
-        exit(64);
-    }
+    CFG::infer_types(modules);
+    CFGPrinter().run(modules);
 
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
     llvm::InitializeNativeTargetAsmParser();
     llvm::InitializeNativeTargetDisassembler();
     ESLJIT::createJIT();
-    compileCore::Compiler compiler(*modules.back()->file, classes, CFG::native_functions(),
-                                   ESLJIT::getJIT().getDL(), handler);
-    ESLJIT::getJIT().addIRModule(std::move(compiler.compile(modules, "func.main")));
+    ESLJIT::getJIT().addIRModule(flag == "-check-types" ? compile<compileCore::checked_compiler>(modules)
+                                                        : compile<compileCore::Compiler>(modules));
     MainFn mainFuncPtr = ESLJIT::getJIT().getMainFunc();
     mainFuncPtr(0, nullptr);
     return 0;

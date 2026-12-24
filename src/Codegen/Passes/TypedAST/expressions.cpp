@@ -1,4 +1,5 @@
 #include "module-builder.h"
+#include "literals.h"
 #include "../../../ErrorHandling/errorHandler.h"
 #include "../../../Includes/fmt/format.h"
 #include <utility>
@@ -8,7 +9,7 @@ using namespace CFG;
 using std::make_shared;
 using enum TokenType;
 
-#pragma region Operators and constants
+#pragma region Operator tokens
 
 static SetType set_type(const Token& op) {
     switch (op.type) {
@@ -65,51 +66,6 @@ static UnaryOp unary_op(const unary_expr& expr) {
         case DECREMENT: return expr.is_prefix ? UnaryOp::DEC_PRE : UnaryOp::DEC_POST;
         default: std::unreachable();
     }
-}
-
-// Character that a letter after a backslash stands for
-static std::optional<char> escape_value(char letter) {
-    switch (letter) {
-        case 'n': return '\n';
-        case 'r': return '\r';
-        case 't': return '\t';
-        case 'a': return '\a';
-        case 'b': return '\b';
-        case 'f': return '\f';
-        case 'v': return '\v';
-        case '\\': return '\\';
-        default: return {};
-    }
-}
-
-// Without the quotes, and with escapes replaced
-static string string_value(const Token& token) {
-    string source = token.getLexeme();
-    source = source.substr(1, source.size() - 2);
-    string value;
-    for (size_t i = 0; i < source.size(); i++) {
-        auto escape = source[i] == '\\' && i + 1 < source.size() ? escape_value(source[i + 1]) : std::nullopt;
-        if (escape) i++;
-        value += escape.value_or(source[i]);
-    }
-    return value;
-}
-
-std::variant<double, bool, void*, string> CFG::literal_value(const Token& token) {
-    switch (token.type) {
-        case STRING: return string_value(token);
-        case NUMBER: return std::stod(token.getLexeme());
-        case NIL: return nullptr;
-        default: return token.type == TRUE;
-    }
-}
-
-exprPtr CFG::nil_literal() {
-    return make_shared<LiteralExpr>(nullptr, LiteralDebugInfo(Token()));
-}
-
-shared_ptr<types::FunctionType> CFG::function_type(size_t param_count) {
-    return make_shared<types::FunctionType>(param_count, types::getBasicType(types::TypeFlag::ANY));
 }
 
 #pragma endregion
@@ -202,6 +158,11 @@ void module_builder::visit(unary_expr& expr) {
             CollectionSetDebugInfo(get->dbgInfo.accessor, expr.op));
         return;
     }
+    if (expr.op.type == INCREMENT || expr.op.type == DECREMENT) {
+        bool is_function = value->type == NodeType::VAR_READ
+            && static_cast<VarRead&>(*value).varPtr->varType == VarType::GLOBAL_FUNC;
+        if (is_function || value->type == NodeType::VAR_NATIVE_READ) _errors.reportError("Cannot assign to a function.", expr.op);
+    }
     _result = make_shared<UnaryExpr>(value, unary_op(expr), UnaryExprDebugInfo(expr.op));
 }
 
@@ -216,7 +177,7 @@ void module_builder::visit(conditional_expr& expr) {
 void module_builder::visit(instanceof_expr& expr) {
     auto value = build_expr(expr.value);
     auto klass = find_class(expr.class_name);
-    _result = make_shared<InstanceofExpr>(value, klass->name, klass, BinaryExprDebugInfo(expr.op));
+    _result = make_shared<InstanceofExpr>(value, klass, BinaryExprDebugInfo(expr.op));
 }
 
 #pragma endregion
@@ -232,21 +193,29 @@ void module_builder::visit(call_expr& expr) {
             InvokeExprDebugInfo(method->dbgInfo.accessor, method->dbgInfo.field, expr.paren1, expr.paren2));
         return;
     }
+    // Types aren't inferred yet, so this only finds functions called by name. Other calls are checked at runtime
+    for (auto func : types::functions(callee->exprType)) if (func->params.size() != args.size()) _errors.reportError(
+        fmt::format("Function expects {} parameters, got {} arguments.", func->params.size(), args.size()), expr.paren1);
     _result = make_shared<CallExpr>(callee, args, CallExprDebugInfo(expr.paren1, expr.paren2));
 }
 
 void module_builder::visit(new_expr& expr) {
     auto klass = find_class(expr.class_name);
-    _result = make_shared<NewExpr>(klass->name, build_exprs(expr.args),
+    auto constructor = klass->constructor();
+    // Without `this`
+    size_t params = constructor ? constructor->params.size() - 1 : 0;
+    // The name is empty if the class wasn't found, that error is already reported
+    if (params != expr.args.size() && !klass->name.empty()) _errors.reportError(
+        fmt::format("Constructor expects {} parameters, got {} arguments.", params, expr.args.size()), expr.paren1);
+    _result = make_shared<NewExpr>(klass, build_exprs(expr.args),
         NewExprDebugInfo(expr.keyword, expr.class_name.ident, expr.paren1, expr.paren2));
-    _result->exprType = make_shared<types::InstanceType>(klass);
 }
 
 void module_builder::visit(func_literal& expr) {
     static int count = 0;
-    auto func = build_function("anonfunc." + std::to_string(count++), expr.args, *expr.body);
-    _result = make_shared<CreateClosureExpr>(func, FuncLiteralDebugInfo(expr.keyword, expr.args));
-    _result->exprType = func->fnTy;
+    auto type = make_shared<types::FunctionType>("anonfunc." + std::to_string(count++), expr.args.size());
+    _result = make_shared<CreateClosureExpr>(build_function(type, expr.args, *expr.body),
+        FuncLiteralDebugInfo(expr.keyword, expr.args));
 }
 
 void module_builder::visit(array_literal_expr& expr) {

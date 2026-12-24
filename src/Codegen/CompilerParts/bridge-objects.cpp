@@ -1,4 +1,4 @@
-#include "BridgeObjects.h"
+#include "bridge-objects.h"
 #include "RuntimeBridge.h"
 #include "../../Runtime/value.h"
 
@@ -16,9 +16,13 @@ field_ref::field_ref(runtime_bridge& br, llvm::Type* ty, llvm::Value* ptr, llvm:
 llvm::Value* field_ref::load() const {
     switch (_kind) {
         case slot_kind::plain: return _br->b().CreateAlignedLoad(_ty, _ptr, _align, _name);
-        case slot_kind::val:
-        case slot_kind::non_ref_val: return read("gc_read_val");
+        case slot_kind::val:   return read("gc_read_val");
         case slot_kind::ptr:   return read("gc_read_ptr");
+        case slot_kind::non_ref_val: {
+            auto ld = _br->b().CreateAlignedLoad(_ty, _ptr, _align, _name);
+            ld->setAtomic(runtime_bridge::ref_slot_ordering);
+            return ld;
+        }
     }
     __builtin_unreachable();
 }
@@ -190,10 +194,10 @@ CompClass RtInst::klass() const {
     return CompClass::from_raw(br(), klass_ref().load());
 }
 
-field_ref RtInst::fields(llvm::Value* idx) const {
-    return trailing(layout, br().eslValType(), idx, "inst.field", slot_kind::val);
+field_ref RtInst::fields(llvm::Value* idx, slot_kind kind) const {
+    return trailing(layout, br().eslValType(), idx, "inst.field", kind);
 }
-field_ref RtInst::fields(unsigned idx) const { return fields(b().getInt32(idx)); }
+field_ref RtInst::fields(unsigned idx, slot_kind kind) const { return fields(b().getInt32(idx), kind); }
 
 // ---------------------------------------------------------------------------------------------
 // CompClass

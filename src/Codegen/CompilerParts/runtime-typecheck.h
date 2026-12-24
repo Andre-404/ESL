@@ -15,7 +15,6 @@ public:
     // Typechecks the value, then hands back the decoded handle
     RtInst checked_inst(const string& err, llvm::Value* val) const;
     RtArr checked_arr(const string& err, llvm::Value* val) const;
-    RtClosure checked_closure(const string& err, llvm::Value* val) const;
 
     void createTypeCheckFail(const string& err, llvm::Value* val) const;
     void createTypeCheckUnary(const string& err, llvm::Value* val, std::tuple<uint64_t, uint64_t, bool> masks) const;
@@ -29,7 +28,8 @@ public:
     void createInstClassCheck(
         const string& err, llvm::Value* inst, llvm::Constant* subClassIdxStart, llvm::Constant* subClassIdxEnd
     ) const;
-    llvm::FunctionCallee createUnoptFunCall(llvm::Value* closureVal, int argc) const;
+    // Returns the function to call, emits checks for the callee and argument count if the type doesn't guarantee them
+    llvm::FunctionCallee createFunCall(llvm::Value* closureVal, const types::type& ty, int argc) const;
 
     // First block is default, doesn't technically belong here but seems like the best place to put it
     void createWeightedSwitch(llvm::Value* cond, vector<std::tuple<int, llvm::BasicBlock*, int>> cases) const;

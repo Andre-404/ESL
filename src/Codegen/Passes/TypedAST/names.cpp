@@ -1,10 +1,12 @@
 #include "module-builder.h"
+#include "literals.h"
 #include "../../../ErrorHandling/errorHandler.h"
 #include "../../../Includes/fmt/format.h"
 
 using namespace AST;
 using namespace CFG;
 using std::make_shared;
+using types::ClassType;
 
 #pragma region Variables
 
@@ -71,7 +73,7 @@ exprPtr module_builder::read_var(const qualified_name& name) {
 
     string str = ident.getLexeme();
     auto native = native_functions().find(str);
-    if (native != native_functions().end()) return make_shared<VarReadNative>(str, native->second, dbg);
+    if (native != native_functions().end()) return make_shared<VarReadNative>(str, *native->second, dbg);
     _errors.reportError(fmt::format("'{}' doesn't match any declared variable name or native function name.", str), ident);
     return nil_literal();
 }
@@ -106,7 +108,7 @@ class_ptr module_builder::find_class(const qualified_name& name) {
     if (auto klass = found ? std::get_if<class_ptr>(found) : nullptr) return *klass;
     // find_symbol reports a missing name only if it has a module
     if (found || !name.module) _errors.reportError("Class doesn't exist.", name.ident);
-    return make_shared<types::ClassType>();
+    return make_shared<ClassType>();
 }
 
 #pragma endregion
@@ -114,11 +116,12 @@ class_ptr module_builder::find_class(const qualified_name& name) {
 #pragma region Class members
 
 string module_builder::find_member(const Token& name, bool is_store) {
-    if (!_class) return "";
-    string keys[] = { member_key(name.getLexeme(), true), member_key(name.getLexeme(), false) };
-    for (auto& key : keys) if (_class->fields.contains(key)) return key;
+    auto& klass = _func->klass;
+    if (!klass) return "";
+    string keys[] = { ClassType::member_key(name.getLexeme(), true), ClassType::member_key(name.getLexeme(), false) };
+    for (auto& key : keys) if (klass->fields.contains(key)) return key;
     for (auto& key : keys) {
-        if (!_class->methods.contains(key)) continue;
+        if (!klass->methods.contains(key)) continue;
         if (is_store) _errors.reportError("Tried assigning to a method, which is forbidden.", name);
         return key;
     }
@@ -129,14 +132,16 @@ string module_builder::field_key(const ast_node_ptr& object, const Token& field,
     if (!is_this(object)) return field.getLexeme();
     string key = find_member(field, is_store);
     if (key.empty()) {
-        string class_name = _class->name.substr(_class->name.rfind('.') + 1);
+        auto& name = _func->klass->name;
+        string class_name = name.substr(name.rfind('.') + 1);
         _errors.reportError(fmt::format("Class '{}' doesn't contain this symbol", class_name), field);
     }
     return key;
 }
 
 exprPtr module_builder::implicit_this(const Token& member) {
-    if (_func->kind == function_kind::function) _errors.reportError(
+    // Methods are built inside of the top-level code, which has no class
+    if (_func->enclosing->klass) _errors.reportError(
         fmt::format("Cannot access fields without 'this' within a closure, use this.{}", member.getLexeme()), member);
     return read_var({ {}, Token(TokenType::IDENTIFIER, "this") });
 }

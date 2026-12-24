@@ -1,4 +1,4 @@
-#include "InstBuilder.h"
+#include "inst-builder.h"
 #include "IRUtils.h"
 #include "../../Runtime/value.h"
 
@@ -15,32 +15,34 @@ llvm::GlobalVariable* InstBuilder::createFieldTemplate(int fieldN) const {
     return _ct.storeConstObj(fieldArr);
 }
 
-// Methods live inline in the class' method array, so the address of a slot is the closure itself.
-llvm::Constant* InstBuilder::constMethodVal(llvm::Constant* vtable, uint64_t methodIdx) const {
-    auto slot = llvm::ConstantExpr::getInBoundsGetElementPtr(
-        _bridge.sty(bridge_ty::rt_closure_aligned), vtable, _b.getInt32(methodIdx)
-    );
-    return _ct.constObjToVal(slot, RtClosure::tag);
+// Slot of the member if it's the same in all classes the instance can have, otherwise empty.
+// members is &ClassType::fields or &ClassType::methods
+template<class Members>
+static std::optional<uint32_t> common_slot(const types::type& instance, const std::string& name, Members members) {
+    std::optional<uint32_t> slot;
+    for (auto klass : types::classes(instance)) {
+        auto member = (klass->*members).find(name);
+        if (member == (klass->*members).end() || slot.value_or(member->second.slot) != member->second.slot) return {};
+        slot = member->second.slot;
+    }
+    return slot;
 }
 
-llvm::Value* InstBuilder::optimizeInstGet(known_access access_data, llvm::Constant* vtable) const {
-    auto& [inst, field, ty] = access_data;
-    if(ty.overridden.contains(field))
-        return _bridge.inst(inst).klass().method(_b.getInt32(ty.methods.at(field).second)).to_val();
-    if(ty.methods.contains(field))
-        return constMethodVal(vtable, ty.methods.at(field).second);
-    
-    if(ty.fields.contains(field))
-        return _bridge.inst(inst).fields(ty.fields.at(field).second).load();
-    
-    // TODO: error
-    _e.reportUnrecoverableError("Unreachable code reached during compilation.");
-    __builtin_unreachable();
+RtInst InstBuilder::decode(llvm::Value* inst, const types::type& type) const {
+    return type.subset_of(types::INSTANCE) ? _bridge.inst(inst) : _rt.checked_inst("Expected an instance, got '{}'.", inst);
 }
 
-llvm::Value* InstBuilder::instGetUnoptimized(unknown_access access_data){
-    auto& [possible_inst, field] = access_data;
-    auto inst = _rt.checked_inst("Expected an instance, got '{}'.", possible_inst);
+llvm::Value* InstBuilder::methodAt(RtInst inst, uint32_t slot, const types::type& methods) const {
+    if (auto method = types::single_function(methods)) return _tyhelp.method_closure(*method);
+    return inst.klass().method(_b.getInt32(slot)).to_val();
+}
+
+llvm::Value* InstBuilder::instGet(llvm::Value* possible_inst, const types::type& type, const std::string& field) const {
+    auto inst = decode(possible_inst, type);
+    auto member = types::member_type(type, field);
+    if (auto slot = common_slot(type, field, &types::ClassType::fields)) return inst.fields(*slot, value_slot(member)).load();
+    if (auto slot = common_slot(type, field, &types::ClassType::methods)) return methodAt(inst, *slot, member);
+
     auto klass = inst.klass();
     auto [fieldIdx, methodIdx] = instGetUnoptIdx(klass, field);
 
@@ -89,20 +91,9 @@ llvm::Value* InstBuilder::instGetIdxType(llvm::Value* fieldIdx, llvm::Value* met
     return _b.CreateTrunc(_b.CreateLShr(dest, 30, "res"), _b.getInt8Ty());
 }
 
-llvm::Value* InstBuilder::getOptInstFieldPtr(known_access access_data) const {
-    auto& [inst, field, ty] = access_data;
-    if(ty.fields.contains(field))
-        return _bridge.inst(inst).fields(ty.fields.at(field).second).ptr();
-    
-    // TODO: error
-    _e.reportUnrecoverableError("Unreachable code reached during compilation.");
-    // Unreachable (at least it should be)
-    __builtin_unreachable();
-}
-
-llvm::Value* InstBuilder::getUnoptInstFieldPtr(unknown_access access_data) const {
-    auto& [possible_inst, field] = access_data;
-    auto inst = _rt.checked_inst("Expected an instance, got '{}'.", possible_inst);
+llvm::Value* InstBuilder::instFieldPtr(llvm::Value* possible_inst, const types::type& type, const std::string& field) const {
+    auto inst = decode(possible_inst, type);
+    if (auto slot = common_slot(type, field, &types::ClassType::fields)) return inst.fields(*slot).ptr();
 
     auto fieldIdx = inst.klass().lookup_field(_ct.createESLString(field));
 
@@ -117,36 +108,23 @@ llvm::Value* InstBuilder::getUnoptInstFieldPtr(unknown_access access_data) const
 }
 
 // Modifies callArgs to have correct args
-llvm::Value* InstBuilder::optimizeInvoke(
-    known_access access_data, llvm::Constant* vtable, uint8_t argc, const callback& cb
+llvm::Value* InstBuilder::invoke(
+    llvm::Value* possible_inst, const types::type& type, const std::string& field_name, uint8_t argc, const callback& cb
 ) const {
-    auto& [inst, field, ty] = access_data;
-    if(ty.overridden.contains(field)){
-        auto method = _bridge.inst(inst).klass().method(_b.getInt32(ty.methods.at(field).second)).to_val();
-        auto arr = std::array<llvm::Value*, 2>{ method, inst };
-        return cb(_rt.createUnoptFunCall(method, argc + 1), arr);
+    auto inst = decode(possible_inst, type);
+    auto member = types::member_type(type, field_name);
+    if (auto slot = common_slot(type, field_name, &types::ClassType::fields)) {
+        std::array<llvm::Value*, 1> closure = { inst.fields(*slot).load() };
+        return cb(_rt.createFunCall(closure[0], member, argc), closure);
     }
-    if(ty.methods.contains(field)){
-        auto closure = constMethodVal(vtable, ty.methods.at(field).second);
-        auto fn = _tyhelp.ty_to_fn(ty.methods.at(field).first);
-        auto arr = std::array<llvm::Value*, 2>{ closure, inst };
-        return cb(fn, arr);
+    if (auto slot = common_slot(type, field_name, &types::ClassType::methods)) {
+        std::array<llvm::Value*, 2> prepend = { methodAt(inst, *slot, member), possible_inst };
+        // The class is known, so `this` needs no check
+        if (auto method = types::single_function(member); method && method->params.size() == argc + 1)
+            return cb(_tyhelp.function(*method), prepend);
+        return cb(_rt.createFunCall(prepend[0], member, argc + 1), prepend);
     }
-    if(ty.fields.contains(field)){
-        auto closure = _bridge.inst(inst).fields(ty.fields.at(field).second).load();
 
-        auto fn = _rt.createUnoptFunCall(closure, argc);
-        auto arr = std::array<llvm::Value*, 1> { closure };
-        return cb(fn, arr);
-    }
-    // TODO: error since we're invoking a method/field that doesnt exist
-    _e.reportUnrecoverableError("Unreachable code reached during compilation.");
-    __builtin_unreachable();
-}
-
-llvm::Value* InstBuilder::unoptimizedInvoke(unknown_access access_data, uint8_t argc, const callback& cb) const {
-    auto [encodedInst, field_name] = access_data;
-    auto inst = _rt.checked_inst("Expected an instance, got '{}'.", encodedInst);
     auto klass = inst.klass();
     auto [fieldIdx, methodIdx] = instGetUnoptIdx(klass, field_name);
 
@@ -165,7 +143,7 @@ llvm::Value* InstBuilder::unoptimizedInvoke(unknown_access access_data, uint8_t 
     _b.SetInsertPoint(fieldBB);
     auto field = inst.fields(fieldIdx).load();
     std::array<llvm::Value*, 1> prepend = { field };
-    auto callres1 = cb(_rt.createUnoptFunCall(field, argc), prepend);
+    auto callres1 = cb(_rt.createFunCall(field, types::ANY, argc), prepend);
     fieldBB = _b.GetInsertBlock();
     _b.CreateBr(mergeBB);
 
@@ -173,17 +151,17 @@ llvm::Value* InstBuilder::unoptimizedInvoke(unknown_access access_data, uint8_t 
     _b.SetInsertPoint(methodBB);
     // The slot address is the closure, so it just needs tagging
     auto method = klass.method(methodIdx).to_val();
-    std::array<llvm::Value*, 2> prepend2 = { method, encodedInst };
+    std::array<llvm::Value*, 2> prepend2 = { method, possible_inst };
     // 'this' is prepended too, and a method's recorded arity counts it, so it's one more than the
     // number of arguments written at the call site
-    auto callres2 = cb(_rt.createUnoptFunCall(method, argc + 1), prepend2);
+    auto callres2 = cb(_rt.createFunCall(method, types::FUNCTION, argc + 1), prepend2);
 
     methodBB = _b.GetInsertBlock();
     _b.CreateBr(mergeBB);
 
     F->insert(F->end(), errorBB);
     _b.SetInsertPoint(errorBB);
-    _rt.createInstNoField("Instance of type '{}' doesn't contain field or method '{}'", field_name, encodedInst);
+    _rt.createInstNoField("Instance of type '{}' doesn't contain field or method '{}'", field_name, possible_inst);
     _b.CreateUnreachable();
 
     F->insert(F->end(), mergeBB);

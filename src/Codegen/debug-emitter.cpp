@@ -1,4 +1,4 @@
-#include "DebugEmitter.h"
+#include "debug-emitter.h"
 #include "llvm/IR/DebugInfo.h"
 using namespace compileCore;
 
@@ -30,7 +30,7 @@ void DebugEmitter::addInitFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* fun
 void DebugEmitter::addNewFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* func, types::FunctionType& fnty, Token& location){
     // 0th index is for return type
     vector<llvm::Metadata *> typeVec = {types["any"], types["ptr"], types["ptr"]};
-    for(int i = 0; i < fnty.argCount; i++) typeVec.push_back(types["any"]);
+    for(int i = 0; i < fnty.params.size(); i++) typeVec.push_back(types["any"]);
     llvm::DISubroutineType* fnSig = builder->createSubroutineType(builder->getOrCreateTypeArray(typeVec));
 
     // TODO: can a synthetic token be passed here?

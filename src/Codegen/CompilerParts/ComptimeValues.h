@@ -1,8 +1,7 @@
 #pragma once
 #include "llvm/IR/IRBuilder.h"
 #include "../../Includes/unorderedDense.h"
-#include "../../ErrorHandling/errorHandler.h"
-#include "TypeHelper.h"
+#include "type-helper.h"
 
 #include <ranges>
 #include <variant>
@@ -13,7 +12,6 @@ class ComptimeValues {
     using ankerl_map = ankerl::unordered_dense::map<T, K>;
 
     llvm::IRBuilder<>& _b;
-    errorHandler::ErrorHandler& _e;
     TypeHelper& _tyhelper;
     runtime_bridge& _bridge;
 
@@ -22,8 +20,8 @@ class ComptimeValues {
 
     public:
     ComptimeValues(
-        llvm::IRBuilder<>& b, errorHandler::ErrorHandler& e, TypeHelper& tyhelper, runtime_bridge& bridge
-    ) : _b(b), _e(e), _tyhelper(tyhelper), _bridge(bridge) {};
+        llvm::IRBuilder<>& b, TypeHelper& tyhelper, runtime_bridge& bridge
+    ) : _b(b), _tyhelper(tyhelper), _bridge(bridge) {};
     // Const objects. The layouts themselves live on the bridge classes' const_build; what's left
     // here is the interning and the placing into globals.
     llvm::Constant* createMethodObj(const std::string& name, uint8_t arity, llvm::Function* method_ptr);

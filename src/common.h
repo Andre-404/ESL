@@ -14,9 +14,6 @@ using std::string_view;
 using std::unordered_map;
 using std::vector;
 
-typedef unsigned int uInt;
-typedef unsigned long long uInt64;
-typedef unsigned short uInt16;
 typedef unsigned char byte;
 
 #define LOCAL_MAX 256

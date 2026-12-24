@@ -63,6 +63,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime/ConcurrentGC/platforms/abi/abi.c
 add_executable(ESL
         src/main.cpp
         src/Codegen/compiler.cpp
+        src/Codegen/checked-compiler.cpp
         src/ErrorHandling/errorHandler.h
         src/ErrorHandling/errorHandler.cpp
         src/Runtime/Objects/objects.h
@@ -81,14 +82,15 @@ add_executable(ESL
         src/SemanticAnalysis/semanticAnalyzer.cpp
         src/Runtime/JIT/JIT.h
         src/Runtime/LLVMHelperExports.h
-        src/TypedAST/Types.h
-        src/TypedAST/Types.cpp
-        src/TypedAST/TypedASTDefs.h
-        src/Codegen/Passes/TypedAST/link-statements.cpp
+        src/TypedAST/types.h
+        src/TypedAST/typed-ast-defs.h
+        src/Codegen/Passes/TypedAST/build-modules.cpp
         src/Codegen/Passes/TypedAST/module-builder.cpp
+        src/Codegen/Passes/TypedAST/classes.cpp
         src/Codegen/Passes/TypedAST/names.cpp
         src/Codegen/Passes/TypedAST/natives.cpp
         src/Codegen/Passes/TypedAST/expressions.cpp
+        src/Codegen/Passes/TypedAST/literals.cpp
         src/Codegen/Passes/TypedAST/statements.cpp
         src/Parsing/token-cursor.cpp
         src/Parsing/expressions.cpp
@@ -96,18 +98,18 @@ add_executable(ESL
         src/Parsing/macros.cpp
         src/Parsing/macro-expander.cpp
         src/Parsing/modules.cpp
-        src/Codegen/Passes/computeClassHierarchy.cpp
         src/Includes/rpmalloc/rpmalloc.c
-        src/Codegen/DebugEmitter.cpp
+        src/Codegen/debug-emitter.cpp
         src/Runtime/JIT/JIT.cpp
         src/Runtime/JIT/DebugInfoPlugin.cpp
         src/Codegen/Passes/AST/ast-verifier.cpp
-        src/Codegen/Passes/CFG/TypeInference.cpp
+        src/Codegen/Passes/CFG/infer-types.cpp
+        src/Codegen/Passes/CFG/definite-assignment.cpp
         src/Codegen/CompilerParts/ComptimeValues.cpp
-        src/Codegen/CompilerParts/RuntimeTypecheck.cpp
-        src/Codegen/CompilerParts/TypeHelper.cpp
-        src/Codegen/CompilerParts/InstBuilder.cpp
-        src/Codegen/CompilerParts/BridgeObjects.cpp
+        src/Codegen/CompilerParts/runtime-typecheck.cpp
+        src/Codegen/CompilerParts/type-helper.cpp
+        src/Codegen/CompilerParts/inst-builder.cpp
+        src/Codegen/CompilerParts/bridge-objects.cpp
         src/Codegen/CompilerParts/RuntimeBridge.cpp
         src/Codegen/CompilerParts/Optimizer.cpp
         src/Runtime/ConcurrentGC/os/os-memory.cpp

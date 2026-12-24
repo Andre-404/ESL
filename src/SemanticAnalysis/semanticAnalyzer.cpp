@@ -340,7 +340,7 @@ void SemanticAnalyzer::visit(AST::func_decl& decl) {
 
 void SemanticAnalyzer::visit(AST::class_decl& decl) {
     Token className = decl.get_name();
-    uInt16 index = declareGlobalVar(className);
+    uint16_t index = declareGlobalVar(className);
 
     currentClass = std::make_shared<ClassChunkInfo>(className);
 
@@ -478,7 +478,7 @@ void SemanticAnalyzer::visit(AST::return_stmt& stmt) {
 
 #pragma region Variables
 
-void SemanticAnalyzer::defineGlobalVar(uInt16 index, Token token) {
+void SemanticAnalyzer::defineGlobalVar(uint16_t index, Token token) {
     createSemanticToken(token, declTokenType(globals[index].type), {"declaration"});
 }
 

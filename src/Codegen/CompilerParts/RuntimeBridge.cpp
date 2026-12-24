@@ -2,7 +2,7 @@
 #include "../../Runtime/value.h"
 #include "../../Runtime/ConcurrentGC/TCB.h"
 #include "../../Includes/fmt/core.h"
-#include "BridgeObjects.h"
+#include "bridge-objects.h"
 
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/MDBuilder.h"

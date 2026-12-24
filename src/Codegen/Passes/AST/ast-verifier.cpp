@@ -210,7 +210,7 @@ namespace {
         void visit(return_stmt& stmt) override {
             if (_function.type == function_type::none)
                 _errors.reportError("Can't return from top-level code.", stmt.keyword);
-            if (_function.type == function_type::constructor)
+            if (_function.type == function_type::constructor && stmt.expr)
                 _errors.reportError("Can't return a value from a constructor.", stmt.keyword);
             ast_walker::visit(stmt);
         }

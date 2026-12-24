@@ -60,8 +60,6 @@ llvm::Constant* ComptimeValues::createConstant(const std::variant<double, bool, 
                 createESLString(get<string>(constant)), _b.getInt64Ty()
             );
         }
-        default: break;
+        default: std::unreachable();
     }
-    _e.reportUnrecoverableError("Unreachable code reached during compilation.");
-    __builtin_unreachable();
 }

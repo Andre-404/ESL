@@ -7,26 +7,18 @@ namespace CFG {
     using class_ptr = shared_ptr<types::ClassType>;
     using finished_modules = unordered_map<const AST::ast_module*, const typed_module*>;
 
-    // Key of a field or method in ClassType
-    inline string member_key(const string& name, bool is_public) { return is_public ? name : "priv." + name; }
-
-    // Links each statement of a function to the ones that can run right before it, type inference walks them backwards
-    void link_statements(Function& func);
-
     // Builds the typed AST of one module.
     // Errors are reported and building goes on, the result isn't used then
     class module_builder : AST::visitor {
-        enum class function_kind { function, method, constructor };
-
         // Variables of a scope, null while their initializer is built
         using scope = unordered_map<string, var_ptr>;
 
         // A function whose body is being built
         struct function {
             function* enclosing = nullptr;
-            function_kind kind = function_kind::function;
-            shared_ptr<Function> code = std::make_shared<Function>();
-            // New statements go here
+            shared_ptr<Function> code;
+            // Null outside of classes. A closure in a method has the class of the method
+            class_ptr klass;
             Block* block = &code->block;
             // The first one has the captured variables, the last one is the innermost
             vector<scope> scopes = vector<scope>(1);
@@ -41,8 +33,6 @@ namespace CFG {
 
         // The innermost function
         function* _func = nullptr;
-        // Null outside of classes
-        class_ptr _class;
         // What the last visited expression was built into
         exprPtr _result;
 
@@ -51,9 +41,9 @@ namespace CFG {
         void end_scope(const Token& location);
         // Builds statements into the current block, up to the first one that always leaves it
         void build_stmts(std::span<const AST::ast_node_ptr> stmts);
-        Block build_block(std::span<const AST::ast_node_ptr> stmts);
-        shared_ptr<Function> build_function(string name, const vector<Token>& params, AST::block_stmt& body,
-            function_kind kind = function_kind::function);
+        Block build_block(AST::ast_node& stmt);
+        shared_ptr<Function> build_function(shared_ptr<types::FunctionType> type, const vector<Token>& params,
+            AST::block_stmt& body, class_ptr klass = nullptr);
 
         // In names.cpp
         string full_name(const Token& name) { return _ast.name + "." + name.getLexeme(); }
@@ -98,12 +88,14 @@ namespace CFG {
         void visit(AST::func_literal& expr) override;
         void visit(AST::macro_expr& expr) override;
 
+        // In classes.cpp
+        // Makes the type of the class, with all its members
+        class_ptr declare_class(AST::class_decl& decl);
+        void visit(AST::class_decl& decl) override;
+
         // In statements.cpp
-        // Sets _class to the type of the class, with all its members
-        void declare_class(AST::class_decl& decl);
         void visit(AST::var_decl& decl) override;
         void visit(AST::func_decl& decl) override;
-        void visit(AST::class_decl& decl) override;
         void visit(AST::expr_stmt& stmt) override;
         void visit(AST::spawn_stmt& stmt) override;
         void visit(AST::block_stmt& stmt) override;
@@ -112,8 +104,7 @@ namespace CFG {
         void visit(AST::for_stmt& stmt) override;
         void visit(AST::jump_stmt& stmt) override;
         void visit(AST::switch_stmt& stmt) override;
-        // The switch builds its cases
-        void visit(AST::case_stmt&) override {}
+        void visit(AST::case_stmt& _case) override;
         void visit(AST::return_stmt& stmt) override;
     public:
         module_builder(const AST::ast_module& ast, const finished_modules& finished, errorHandler::ErrorHandler& errors)
@@ -122,9 +113,4 @@ namespace CFG {
 
         typed_module_ptr build();
     };
-
-    // In expressions.cpp
-    std::variant<double, bool, void*, string> literal_value(const Token& token);
-    exprPtr nil_literal();
-    shared_ptr<types::FunctionType> function_type(size_t param_count);
 }

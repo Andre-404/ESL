@@ -1,7 +1,7 @@
 #pragma once
 #include "../../../AST/ASTDefs.h"
 #include "../../../Includes/unorderedDense.h"
-#include "../../../TypedAST/TypedASTDefs.h"
+#include "../../../TypedAST/typed-ast-defs.h"
 
 namespace errorHandler {
     class ErrorHandler;
@@ -12,5 +12,5 @@ namespace CFG {
     vector<typed_module_ptr> build_modules(const vector<AST::ast_module_ptr>& asts, errorHandler::ErrorHandler& errors);
 
     // Type of each native function
-    ankerl::unordered_dense::map<string, types::tyPtr>& native_functions();
+    ankerl::unordered_dense::map<string, shared_ptr<types::FunctionType>>& native_functions();
 }

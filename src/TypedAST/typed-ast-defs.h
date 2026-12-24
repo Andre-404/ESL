@@ -1,5 +1,5 @@
 #pragma once
-#include "Types.h"
+#include "types.h"
 #include "../AST/ASTDebugInfo.h"
 #include <variant>
 #include <utility>
@@ -172,7 +172,7 @@ namespace CFG{
 
     class TypedExpr : public CFGNode{
     public:
-        types::tyPtr exprType;
+        types::type exprType;
 
         virtual ~TypedExpr() {};
         virtual void accept(CFGVisitor* vis) = 0;
@@ -180,32 +180,24 @@ namespace CFG{
     };
     using exprPtr = shared_ptr<TypedExpr>;
 
-    // Only keep track of antecedents to build a reverse CFG
-    class CFGStmt : public CFGNode {
-    public:
-        std::vector<std::shared_ptr<CFGNode>> antecedents;
-    };
-
-    using stmtPtr = shared_ptr<CFGStmt>;
-
     enum class VarType{
         LOCAL,
         GLOBAL,
         // To optimize calling functions/instantiating classes
         GLOBAL_FUNC
     };
-    class VarDecl : public CFGStmt{
+    class VarDecl : public CFGNode{
     public:
         VarType varType;
         AST::VarDeclDebugInfo dbgInfo;
-        uInt64 uuid;
-        types::tyPtr declType;
-        static inline uInt64 instanceCount = 0;
+        uint64_t uuid;
+        // Only for globals, the type of a local changes from statement to statement
+        types::type declType;
+        static inline uint64_t instanceCount = 0;
 
         VarDecl(VarType _varType){
             varType = _varType;
             uuid = instanceCount++;
-            declType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::VAR_DECL;
         }
         ~VarDecl() {};
@@ -223,7 +215,7 @@ namespace CFG{
 
         VarRead(shared_ptr<VarDecl> _varPtr, AST::VarReadDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             varPtr = _varPtr;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
+            exprType = varPtr->declType;
             type = NodeType::VAR_READ;
         }
         ~VarRead() {};
@@ -243,7 +235,6 @@ namespace CFG{
         VarStore(shared_ptr<VarDecl> _varPtr, exprPtr _toStore, AST::VarStoreDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             varPtr = _varPtr;
             toStore = _toStore;
-            exprType = _toStore->exprType;
             type = NodeType::VAR_STORE;
         }
         ~VarStore() {};
@@ -259,9 +250,9 @@ namespace CFG{
         string nativeName;
         AST::VarReadDebugInfo dbgInfo;
 
-        VarReadNative(string name, types::tyPtr _heldType, AST::VarReadDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
+        VarReadNative(string name, types::FunctionType& native, AST::VarReadDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             nativeName = name;
-            exprType = _heldType;
+            exprType = native;
             type = NodeType::VAR_NATIVE_READ;
         }
         ~VarReadNative() {};
@@ -298,7 +289,6 @@ namespace CFG{
             lhs = _lhs;
             rhs = _rhs;
             opType = _op;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::ARITHEMTIC;
         }
         ~ArithmeticExpr() {};
@@ -332,7 +322,6 @@ namespace CFG{
             lhs = _lhs;
             rhs = _rhs;
             opType = _op;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::COMPARISON;
         }
         ~ComparisonExpr() {};
@@ -347,16 +336,12 @@ namespace CFG{
     class InstanceofExpr : public TypedExpr{
     public:
         exprPtr lhs;
-        string className;
         std::shared_ptr<types::ClassType> classType;
         AST::BinaryExprDebugInfo dbgInfo;
 
-        InstanceofExpr(exprPtr _lhs, string _className, std::shared_ptr<types::ClassType> _classType,
-            AST::BinaryExprDebugInfo _dbgInfo): dbgInfo(_dbgInfo) {
+        InstanceofExpr(exprPtr _lhs, std::shared_ptr<types::ClassType> _classType, AST::BinaryExprDebugInfo _dbgInfo): dbgInfo(_dbgInfo) {
             classType = _classType;
             lhs = _lhs;
-            className = _className;
-            exprType = types::getBasicType(types::TypeFlag::BOOL);
             type = NodeType::INSTANCEOF;
         }
         ~InstanceofExpr() {};
@@ -389,7 +374,6 @@ namespace CFG{
             rhs = _rhs;
             opType = _op;
             type = NodeType::UNARY;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
         }
         ~UnaryExpr() {};
         void accept(CFGVisitor* vis) override{
@@ -402,14 +386,13 @@ namespace CFG{
 
     class LiteralExpr : public TypedExpr{
     public:
-        // int is used to signal a nil value
+        // void* is used to signal a nil value
         std::variant<double, bool, void*, string> val;
         AST::LiteralDebugInfo dbgInfo;
 
         LiteralExpr(std::variant<double, bool, void*, string> variant, AST::LiteralDebugInfo _dbgInfo)
         : dbgInfo(_dbgInfo){
             val = variant;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::LITERAL;
         }
         ~LiteralExpr() {};
@@ -425,12 +408,12 @@ namespace CFG{
     public:
         // Fields sorted in the order they appear in, important to eval them in that order
         vector<std::pair<string, exprPtr>> fields;
+        types::collection_site site { types::HASHMAP, types::EMPTY };
         AST::StructLiteralDebugInfo dbgInfo;
 
         HashmapExpr(vector<std::pair<string, exprPtr>> _fields, AST::StructLiteralDebugInfo _dbgInfo)
         : dbgInfo(_dbgInfo){
             fields = _fields;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::HASHMAP;
         }
         ~HashmapExpr() {};
@@ -444,11 +427,11 @@ namespace CFG{
     class ArrayExpr : public TypedExpr{
     public:
         vector<exprPtr> fields;
+        types::collection_site site { types::ARRAY, types::EMPTY };
         AST::ArrayLiteralDebugInfo dbgInfo;
 
         ArrayExpr(vector<exprPtr> _fields, AST::ArrayLiteralDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             fields = _fields;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::ARRAY;
         }
         ~ArrayExpr() {};
@@ -470,7 +453,6 @@ namespace CFG{
         : dbgInfo(_dbgInfo){
             collection = _collection;
             field = _field;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::COLLECTION_GET;
         }
         ~CollectionGet() {};
@@ -508,7 +490,6 @@ namespace CFG{
             field = _field;
             toStore = _toStore;
             operationType = _operationType;
-            exprType = toStore->exprType;
             type = NodeType::COLLECTION_SET;
         }
         ~CollectionSet() {};
@@ -532,7 +513,6 @@ namespace CFG{
             cond = _cond;
             thenExpr = _thenExpr;
             elseExpr = _elseExpr;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::CONDITIONAL;
         }
         ~ConditionalExpr() {};
@@ -554,7 +534,6 @@ namespace CFG{
         : dbgInfo(_dbgInfo){
             callee = _callee;
             args = _args;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::CALL;
         }
         ~CallExpr() {};
@@ -576,7 +555,6 @@ namespace CFG{
             inst = _inst;
             field = _field;
             args = _args;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::INVOKE;
         }
         ~InvokeExpr() {};
@@ -589,14 +567,12 @@ namespace CFG{
     };
     class NewExpr : public TypedExpr{
     public:
-        string className;
+        types::instance_site site;
         vector<exprPtr> args;
         AST::NewExprDebugInfo dbgInfo;
 
-        NewExpr(string _className, vector<exprPtr> _args, AST::NewExprDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            className = _className;
+        NewExpr(std::shared_ptr<types::ClassType> klass, vector<exprPtr> _args, AST::NewExprDebugInfo _dbgInfo) : site(klass), dbgInfo(_dbgInfo){
             args = _args;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::NEW;
         }
         ~NewExpr() {};
@@ -623,16 +599,8 @@ namespace CFG{
         // second is to the VarDecl used inside this function
         vector<std::pair<shared_ptr<VarDecl>, shared_ptr<VarDecl>>> freevars;
         shared_ptr<types::FunctionType> fnTy;
-        string name;
 
-        Function(){
-            name = "";
-            fnTy = nullptr;
-        }
-        Function(shared_ptr<types::FunctionType> _fnTy){
-            name = "";
-            fnTy = _fnTy;
-        }
+        Function(shared_ptr<types::FunctionType> _fnTy) : fnTy(_fnTy) {}
     };
 
     class CreateClosureExpr : public TypedExpr{
@@ -642,7 +610,7 @@ namespace CFG{
 
         CreateClosureExpr(std::shared_ptr<Function> _fn, AST::FuncLiteralDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             fn = _fn;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
+            exprType = *fn->fnTy;
             type = NodeType::CLOSURE;
         }
         ~CreateClosureExpr() {};
@@ -658,9 +626,9 @@ namespace CFG{
         std::shared_ptr<Function> fn;
         AST::FuncDeclDebugInfo dbgInfo;
         // To store the function object to a variable
-        uInt64 globalVarUuid;
+        uint64_t globalVarUuid;
 
-        FuncDecl(std::shared_ptr<Function> _fn, AST::FuncDeclDebugInfo _dbgInfo, uInt64 _globalVarUuid) : dbgInfo(_dbgInfo){
+        FuncDecl(std::shared_ptr<Function> _fn, AST::FuncDeclDebugInfo _dbgInfo, uint64_t _globalVarUuid) : dbgInfo(_dbgInfo){
             fn = _fn;
             globalVarUuid = _globalVarUuid;
             type = NodeType::FUNC_DECL;
@@ -674,7 +642,7 @@ namespace CFG{
         }
     };
 
-    class ExprStmt : public CFGStmt {
+    class ExprStmt : public CFGNode {
     public:
         exprPtr expr;
 
@@ -687,7 +655,7 @@ namespace CFG{
         }
     };
 
-    class SpawnStmt : public CFGStmt{
+    class SpawnStmt : public CFGNode{
     public:
         bool isInvoke;
         exprPtr call;
@@ -707,7 +675,7 @@ namespace CFG{
         }
     };
 
-    class ReturnStmt : public CFGStmt{
+    class ReturnStmt : public CFGNode{
     public:
         exprPtr expr;
         AST::ReturnStmtDebugInfo dbgInfo;
@@ -730,8 +698,7 @@ namespace CFG{
         CONTINUE,
         ADVANCE
     };
-    // A statement so that type inference can walk back through it to what ran before the jump
-    class UncondJump : public CFGStmt{
+    class UncondJump : public CFGNode{
     public:
         JumpType jmpType;
         AST::UncondJmpDebugInfo dbgInfo;
@@ -749,7 +716,7 @@ namespace CFG{
         }
     };
 
-    class IfStmt : public CFGStmt{
+    class IfStmt : public CFGNode{
     public:
         exprPtr cond;
         Block thenBlock;
@@ -768,7 +735,7 @@ namespace CFG{
             return vis->visitIfStmt(this);
         }
     };
-    class WhileStmt : public CFGStmt{
+    class WhileStmt : public CFGNode{
     public:
         exprPtr cond;
         Block loopBody;
@@ -790,7 +757,7 @@ namespace CFG{
         }
     };
 
-    class SwitchStmt : public CFGStmt{
+    class SwitchStmt : public CFGNode{
     public:
         exprPtr cond;
         // Each constant has a literal and the index of the case it leads to
@@ -866,7 +833,6 @@ namespace CFG{
         InstGet(exprPtr _instance, string _field, AST::InstGetDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
             instance = _instance;
             field = _field;
-            exprType = types::getBasicType(types::TypeFlag::ANY);
             type = NodeType::INST_GET;
         }
         ~InstGet() {};
@@ -891,7 +857,6 @@ namespace CFG{
             field = _field;
             toStore = _toStore;
             operationType = _operationType;
-            exprType = toStore->exprType;
             type = NodeType::INST_SET;
         }
         ~InstSet() {};
@@ -915,8 +880,8 @@ namespace CFG{
         ScopeEdgeType edgeType;
         Token location;
         // Variables to pop from the variable map
-        vector<uInt64> toPop;
-        ScopeEdge(ScopeEdgeType _ty, const Token& _location, vector<uInt64> _toPop){
+        vector<uint64_t> toPop;
+        ScopeEdge(ScopeEdgeType _ty, const Token& _location, vector<uint64_t> _toPop){
             edgeType = _ty;
             location = _location;
             toPop = _toPop;

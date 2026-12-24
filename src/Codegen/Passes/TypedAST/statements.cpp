@@ -1,4 +1,5 @@
 #include "module-builder.h"
+#include "literals.h"
 #include "../../../ErrorHandling/errorHandler.h"
 #include <cmath>
 #include <utility>
@@ -22,69 +23,11 @@ void module_builder::visit(var_decl& decl) {
 void module_builder::visit(func_decl& decl) {
     // Defined before the body to allow for recursion
     auto var = define(decl.keyword, decl.name, VarType::GLOBAL_FUNC);
-    auto func = build_function("func." + full_name(decl.name), decl.args, *decl.body);
+    auto type = make_shared<types::FunctionType>("func." + full_name(decl.name), decl.args.size());
+    var->declType = *type;
+    auto func = build_function(type, decl.args, *decl.body);
     _module->declarations.push_back(make_shared<FuncDecl>(func, FuncDeclDebugInfo(decl.keyword, decl.name, decl.args),
         var->uuid));
-}
-
-void module_builder::declare_class(class_decl& decl) {
-    string class_name = decl.name.getLexeme();
-    _class = make_shared<types::ClassType>();
-    _class->name = full_name(decl.name);
-    _symbols.insert_or_assign(class_name, _class);
-    if (decl.superclass) _class->inherit(find_class(*decl.superclass));
-
-    auto has_member = [](auto& members, const string& name) {
-        return members.contains(member_key(name, true)) || members.contains(member_key(name, false));
-    };
-    constexpr string_view duplicate_field = "Duplicate symbol found. Fields are inherited from parents.";
-
-    for (auto& [is_public, token] : decl.fields) {
-        string name = token.getLexeme();
-        if (has_member(_class->fields, name)) _errors.reportError(duplicate_field, token);
-        _class->fields.insert_or_assign(member_key(name, is_public),
-            std::make_pair(types::getBasicType(types::TypeFlag::ANY), _class->fields.size()));
-    }
-    for (auto& [is_public, override, method, overrides] : decl.methods) {
-        string name = method->name.getLexeme();
-        bool is_inherited = has_member(_class->methods, name);
-        if (is_inherited && !overrides) _errors.reportError(
-            "Duplicate symbol found. Methods that override need to be explicitly marked with 'override'.", method->name);
-        else if (!is_inherited && overrides) _errors.reportError(
-            "Method marked as 'override' but there is no parent method with matching name.", method->name);
-        else if (has_member(_class->fields, name)) _errors.reportError(duplicate_field, method->name);
-
-        string key = member_key(name, is_public);
-        size_t slot = _class->methods.size();
-        // An override takes the inherited method's slot
-        if (auto inherited = _class->methods.find(key); inherited != _class->methods.end()) {
-            slot = inherited->second.second;
-            for (auto parent = _class->parent; parent; parent = parent->parent) parent->overridden.insert(key);
-        }
-        _class->methods.insert_or_assign(key, std::make_pair(function_type(method->args.size()), slot));
-    }
-    if (_class->methods.contains(class_name)) _class->ctor = class_name;
-    else if (_class->parent) _class->ctor = _class->parent->ctor;
-}
-
-void module_builder::visit(class_decl& decl) {
-    // The type is complete before the methods are built, they can use every member
-    declare_class(decl);
-    unordered_map<string, std::pair<ClassMethod, int>> methods;
-    for (auto& [is_public, override, method, overrides] : decl.methods) {
-        string name = method->name.getLexeme();
-        auto func = build_function(_class->name + ".method." + name, method->args, *method->body,
-            name == decl.name.getLexeme() ? function_kind::constructor : function_kind::method);
-        string key = member_key(name, is_public);
-        auto& [type, slot] = _class->methods.at(key);
-        func->fnTy = std::static_pointer_cast<types::FunctionType>(type);
-        MethodDebugInfo dbg(override, method->keyword, method->name, method->args);
-        methods.insert_or_assign(key, std::make_pair(ClassMethod(func, dbg), slot));
-    }
-    ClassDeclDebugInfo dbg(decl.keyword, decl.name);
-    dbg.colon = decl.colon;
-    _module->declarations.push_back(make_shared<ClassDecl>(_class, dbg, methods));
-    _class = nullptr;
 }
 
 #pragma endregion
@@ -108,14 +51,14 @@ void module_builder::visit(block_stmt& stmt) {
 
 void module_builder::visit(if_stmt& stmt) {
     auto node = make_shared<IfStmt>(build_expr(stmt.condition), IfStmtDebugInfo(stmt.keyword));
-    node->thenBlock = build_block({ &stmt.then_branch, 1 });
-    if (stmt.else_branch) node->elseBlock = build_block({ &stmt.else_branch, 1 });
+    node->thenBlock = build_block(*stmt.then_branch);
+    if (stmt.else_branch) node->elseBlock = build_block(*stmt.else_branch);
     add(node);
 }
 
 void module_builder::visit(while_stmt& stmt) {
     auto node = make_shared<WhileStmt>(build_expr(stmt.condition), WhileStmtDebugInfo(stmt.keyword));
-    node->loopBody = build_block({ &stmt.body, 1 });
+    node->loopBody = build_block(*stmt.body);
     add(node);
 }
 
@@ -125,7 +68,7 @@ void module_builder::visit(for_stmt& stmt) {
     auto condition = stmt.condition ? build_expr(stmt.condition) : nullptr;
     auto increment = stmt.increment ? build_expr(stmt.increment) : nullptr;
     auto node = make_shared<WhileStmt>(condition, WhileStmtDebugInfo(stmt.keyword), increment);
-    node->loopBody = build_block({ &stmt.body, 1 });
+    node->loopBody = build_block(*stmt.body);
     add(node);
     end_scope(stmt.keyword);
 }
@@ -161,9 +104,15 @@ void module_builder::visit(switch_stmt& stmt) {
             }
             node->constants.emplace_back(value, index);
         }
-        node->cases.push_back(build_block(_case->stmts));
+        node->cases.push_back(build_block(*_case));
     }
     add(node);
+}
+
+void module_builder::visit(case_stmt& _case) {
+    begin_scope(_case.case_type);
+    build_stmts(_case.stmts);
+    end_scope(_case.case_type);
 }
 
 #pragma endregion

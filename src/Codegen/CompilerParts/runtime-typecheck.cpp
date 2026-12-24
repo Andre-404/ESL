@@ -1,4 +1,4 @@
-#include "RuntimeTypecheck.h"
+#include "runtime-typecheck.h"
 #include "IRUtils.h"
 #include "../../Includes/fmt/core.h"
 
@@ -21,10 +21,6 @@ RtInst RuntimeTypecheck::checked_inst(const string& err, llvm::Value* val) const
 RtArr RuntimeTypecheck::checked_arr(const string& err, llvm::Value* val) const {
     createTypeCheckUnary(err, val, obj_type_masks(RtArr::tag));
     return _bridge.arr(val);
-}
-RtClosure RuntimeTypecheck::checked_closure(const string& err, llvm::Value* val) const {
-    createTypeCheckUnary(err, val, obj_type_masks(RtClosure::tag));
-    return _bridge.closure(val);
 }
 
 void RuntimeTypecheck::createTypeCheckFail(const string& err, llvm::Value* val) const {
@@ -173,13 +169,17 @@ void RuntimeTypecheck::createInstClassCheck(
    );
 }
 
-llvm::FunctionCallee RuntimeTypecheck::createUnoptFunCall(llvm::Value* closureVal, int argc) const {
-    auto closure = checked_closure("Expected a function for a callee, got '{}'.", closureVal);
+llvm::FunctionCallee RuntimeTypecheck::createFunCall(llvm::Value* closureVal, const types::type& ty, int argc) const {
+    if (!ty.subset_of(types::FUNCTION))
+        createTypeCheckUnary("Expected a function for a callee, got '{}'.", closureVal, obj_type_masks(RtClosure::tag));
 
-    auto err = fmt::format("Function {} being called with {} arguments when it accepts {}.", "{}", argc, "{}");
-    createArgCountCheck(err, closureVal, argc);
+    auto functions = types::functions(ty);
+    if (functions.empty() || std::ranges::any_of(functions, [&](auto fn) { return fn->params.size() != argc; }))
+        createArgCountCheck(fmt::format("Function {} being called with {} arguments when it accepts {}.", "{}", argc, "{}"),
+                            closureVal, argc);
+    else if (auto function = types::single_function(ty)) return _tyhelp.closure_entry(*function);
 
-    auto fnPtr = closure.func().load();
+    auto fnPtr = _bridge.closure(closureVal).func().load();
     return { _tyhelp.getFuncType(argc), _b.CreateBitCast(fnPtr, _b.getPtrTy()) };
 }
 

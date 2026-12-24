@@ -45,8 +45,8 @@ namespace SemanticAnalysis {
         FuncType type;
         //locals
         Local locals[LOCAL_MAX];
-        uInt localCount;
-        uInt scopeDepth;
+        uint32_t localCount;
+        uint32_t scopeDepth;
         std::array<Upvalue, UPVAL_MAX> upvalues;
         bool hasCapturedLocals;
 
@@ -263,7 +263,7 @@ namespace SemanticAnalysis {
 
         uint16_t declareGlobalVar(Token name);
 
-        void defineGlobalVar(uInt16 name, Token token);
+        void defineGlobalVar(uint16_t name, Token token);
 
         void addLocal(const Token& name, bool isParam);
 
@@ -309,7 +309,7 @@ namespace SemanticAnalysis {
         int resolveExport(const AST::ast_module& module, Token symbol);
 
         // Given a token for module alias and a token for variable name, returns correct symbol to use
-        uInt resolveModuleVariable(Token moduleAlias, Token variable);
+        uint32_t resolveModuleVariable(Token moduleAlias, Token variable);
 
         #pragma endregion
     };

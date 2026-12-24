@@ -5,7 +5,7 @@
 #include "../common.h"
 #include "../Includes/unorderedDense.h"
 #include "../moduleDefs.h"
-#include "../TypedAST/Types.h"
+#include "../TypedAST/types.h"
 
 namespace llvm{
     class DIScope;

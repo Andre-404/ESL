@@ -1,7 +1,7 @@
 #pragma once
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
-#include "BridgeObjects.h"
+#include "bridge-objects.h"
 
 // LLVM mirror of every runtime object layout, checked against the real C++ types at startup
 // Declarations of every function the runtime exports, and the IR-level helpers built on top

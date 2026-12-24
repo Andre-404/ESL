@@ -67,6 +67,18 @@ EXPORT void rt_error(const char* msg, uint8_t errType, uint64_t val1, uint64_t v
     }, nullptr);
     exit(64);
 }
+// The function of a closure, the class of an instance, the tag of any other value
+static uint64_t type_id(Value val){
+    if(is<rt_closure>(val)) return reinterpret_cast<uint64_t>(as<rt_closure>(val)->fn());
+    if(is<rt_inst>(val)) return reinterpret_cast<uint64_t>(as<rt_inst>(val)->get_class());
+    if(is_num(val)) return 0;
+    return val & (is_obj(val) ? mask_tag | mask_rt_type : mask_tag);
+}
+// For -check-types: exits with an error if the value has none of the types that were inferred for it
+EXPORT void check_type(Value val, const uint64_t* type_ids, uint32_t count){
+    if(!std::ranges::contains(std::span(type_ids, count), type_id(val)))
+        rt_error("Type inference is wrong, this can't be '{}'.", +runtimeErrorType::WRONG_TYPE, val, 0, 0);
+}
 // Both values are known to be strings
 EXPORT Value str_add(Value lhs, Value rhs){
     return encode_obj(as<rt_string>(lhs)->concat(as<rt_string>(rhs)));

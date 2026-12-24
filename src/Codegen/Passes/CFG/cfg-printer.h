@@ -1,41 +1,36 @@
 #pragma once
 #include "../../../Includes/fmt/core.h"
-#include "../../../TypedAST/TypedASTDefs.h"
+#include "../../../TypedAST/typed-ast-defs.h"
 
 class CFGPrinter : CFG::CFGVisitor{
     string indent;
-    string ty_to_str(types::tyPtr ty) {
+    // Collections can contain themselves, so only the elements of the outer one are shown
+    static string ty_to_str(const types::type& ty, bool show_elements = true) {
         using namespace types;
-        switch (ty->type) {
-            case TypeFlag::NIL: return "nil";
-            case TypeFlag::BOOL: return "bool";
-            case TypeFlag::NUMBER: return "number";
-            case TypeFlag::STRING: return "string";
-            case TypeFlag::MUTEX: return "mutex";
-            case TypeFlag::FILE: return "file";
-            case TypeFlag::ANY: return "any";
-            case TypeFlag::ARRAY:
-                return fmt::format("array<{}>", ty_to_str(std::reinterpret_pointer_cast<ArrayType>(ty)->itemType));
-            case TypeFlag::FUNCTION: {
-                string st = "function (";
-                auto fn_ty = std::reinterpret_pointer_cast<FunctionType>(ty);
-                for (auto& arg : fn_ty->paramTypes) st += fmt::format("<{}>, ", ty_to_str(arg));
-                st.pop_back();
-                st.append(fmt::format(") -> <{}>", ty_to_str(fn_ty->retType)));
-                return st;
-            }
-            case TypeFlag::HASHMAP:
-                return fmt::format("hashmap<{}>", ty_to_str(std::reinterpret_pointer_cast<HashMapType>(ty)->itemType));
-            case TypeFlag::INSTANCE:
-                return fmt::format("instance<{}>", std::reinterpret_pointer_cast<InstanceType>(ty)->klass->name);
-            case TypeFlag::CLASS:
-                return fmt::format("class {}", std::reinterpret_pointer_cast<ClassType>(ty)->name);
-            case TypeFlag::UNKNOWN: return "unknown";
+        if (ty.empty()) return "nothing";
+        constexpr const char* names[] = { "nil", "bool", "number", "string", "mutex", "array", "hashmap", "function", "instance" };
+        static_assert(std::size(names) == size_t(GENERIC_PARAM));
+        string result;
+        for (int i = 0; i < std::size(names); i++) {
+            auto kind = types::kind(i);
+            if (!(ty.kinds() & kind)) continue;
+            result += (result.empty() ? "" : "|") + string(names[i]);
+            string details;
+            auto add = [&](const string& detail) { details += (details.empty() ? "" : ", ") + detail; };
+            if (kind == FUNCTION) for (auto func : functions(ty)) add(func->name);
+            if (kind == INSTANCE) for (auto klass : classes(ty)) add(klass->name);
+            if (kind == ARRAY || kind == HASHMAP) add(show_elements ? ty_to_str(element_type(ty.intersection(kind)), false) : "...");
+            if (!details.empty()) result += "<" + details + ">";
         }
+        return result;
     }
     public:
-    void run(std::shared_ptr<CFG::Function> fn) {
-        for (auto stmt : fn->block.stmts) stmt->accept(this);
+    void run(const vector<CFG::typed_module_ptr>& modules) {
+        for (auto& module : modules) {
+            for (auto& var : module->globals) var->accept(this);
+            for (auto& decl : module->declarations) decl->accept(this);
+            for (auto& stmt : module->init->block.stmts) stmt->accept(this);
+        }
     }
     void visitVarDecl(CFG::VarDecl* decl) override {
         fmt::print("{}Decl for var {}\n", indent, decl->dbgInfo.varName.getLexeme());

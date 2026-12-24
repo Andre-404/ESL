@@ -1,6 +1,5 @@
 #include "compiler.h"
 #include "CompilerParts/Optimizer.h"
-#include "../ErrorHandling/errorHandler.h"
 #include "../Includes/fmt/core.h"
 #include "../Runtime/value.h"
 
@@ -12,27 +11,20 @@
 
 using namespace compileCore;
 
-// Numbers, bools and nil are never references to a managed object
-static bool never_ref(const types::tyPtr& ty){
-    return ty->type == types::TypeFlag::NUMBER || ty->type == types::TypeFlag::BOOL || ty->type == types::TypeFlag::NIL;
-}
-// Stores to a Value slot, without the barrier when the value can't be a reference
-static void store_val(runtime_bridge& br, llvm::Value* slot, llvm::Value* val, bool nonRef){
-    field_ref(br, br.eslValType(), slot, runtime_bridge::ref_slot_align, "",
-              nonRef ? slot_kind::non_ref_val : slot_kind::val).store(val);
+// A slot that holds a Value of this type, accessed without barriers if that's never a reference
+static field_ref val_slot(runtime_bridge& br, llvm::Value* slot, const types::type& ty, const char* name = ""){
+    return { br, br.eslValType(), slot, runtime_bridge::ref_slot_align, name, value_slot(ty) };
 }
 
-Compiler::Compiler(File& mainFile, fastMap<string, std::pair<int, int>>& _classHierarchy,
-                   fastMap<string, types::tyPtr>& natives, const llvm::DataLayout& DL, errorHandler::ErrorHandler& errHandler) :
-        errHandler(errHandler),
+Compiler::Compiler(File& mainFile, fastMap<string, std::shared_ptr<types::FunctionType>>& natives, const llvm::DataLayout& DL) :
         ctx(std::make_unique<llvm::LLVMContext>()),
         curModule(std::make_unique<llvm::Module>("Module", *ctx)),
         builder(llvm::IRBuilder<>(*ctx)),
         _bridge(builder, *curModule, DL),
-        _tyhelp(builder, _bridge, _classHierarchy),
-        _ct(builder, errHandler, _tyhelp, _bridge),
+        _tyhelp(builder, _bridge),
+        _ct(builder, _tyhelp, _bridge),
         _rt(builder, _tyhelp, _ct, _bridge),
-        _inst_builder(builder, _tyhelp, _ct, _rt, _bridge, errHandler) {
+        _inst_builder(builder, _tyhelp, _ct, _rt, _bridge) {
 
     setupModule(DL);
     debugEmitter = DebugEmitter(*curModule, mainFile, true);
@@ -40,13 +32,11 @@ Compiler::Compiler(File& mainFile, fastMap<string, std::pair<int, int>>& _classH
 }
 
 llvm::orc::ThreadSafeModule Compiler::compile(const vector<CFG::typed_module_ptr>& modules, string mainFnName){
+    // Before any code is generated, since functions can use classes from later modules
+    for (auto& module : modules) for (auto& decl : module->declarations)
+        if (decl->type == CFG::NodeType::CLASS_DECL) declareClass(static_cast<CFG::ClassDecl&>(*decl));
     vector<llvm::Function*> inits;
-    try {
-        for (auto& module : modules) inits.push_back(codegenModule(*module));
-    }catch(CompilerError err){
-        errHandler.displayErrors();
-        exit(64);
-    }
+    for (auto& module : modules) inits.push_back(codegenModule(*module));
     createMainEntrypoint(mainFnName, inits);
     llvm::verifyModule(*curModule, &llvm::errs());
     llvm::errs()<<"--------------------Unoptimized module--------------------\n";
@@ -87,7 +77,7 @@ llvm::Value* Compiler::visitVarDecl(CFG::VarDecl* decl) {
             debugEmitter.addGlobalVar(gvar, decl->dbgInfo.varName);
             break;
         }
-        default: errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
+        default: std::unreachable();
     }
 
     return nullptr; // Stmts return nullptr on codegen
@@ -95,12 +85,12 @@ llvm::Value* Compiler::visitVarDecl(CFG::VarDecl* decl) {
 
 llvm::Value* Compiler::visitVarRead(CFG::VarRead* expr) {
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.varName);
-    return codegenVarRead(expr->varPtr);
+    return codegenVarRead(expr->varPtr, expr->exprType);
 }
 llvm::Value* Compiler::visitVarStore(CFG::VarStore* expr) {
     llvm::Value* valToStore = expr->toStore->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.varName);
-    return codegenVarStore(expr->varPtr, valToStore, never_ref(expr->toStore->exprType));
+    return codegenVarStore(expr->varPtr, valToStore, expr->exprType);
 }
 llvm::Value* Compiler::visitVarReadNative(CFG::VarReadNative* expr) {
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.varName);
@@ -158,8 +148,8 @@ llvm::Value* Compiler::visitArithmeticExpr(CFG::ArithmeticExpr* expr) {
     if(expr->opType == ArithmeticOp::ADD)
         return codegenBinaryAdd(lhs, rhs, expr->dbgInfo.op, expr->lhs->exprType, expr->rhs->exprType);
     // Only the sides that aren't known to be numbers at compile time need a runtime check
-    bool lnum = exprIsType(expr->lhs, types::getBasicType(types::TypeFlag::NUMBER));
-    bool rnum = exprIsType(expr->rhs, types::getBasicType(types::TypeFlag::NUMBER));
+    bool lnum = expr->lhs->exprType.subset_of(types::NUMBER);
+    bool rnum = expr->rhs->exprType.subset_of(types::NUMBER);
     if(!lnum || !rnum) {
         // If either or both aren't numbers, go to error since all other ops work only on numbers
         string err = fmt::format("Operator '{}' expects numbers, got '{}' and '{}'.", expr->dbgInfo.op.getLexeme(), "{}", "{}");
@@ -182,8 +172,8 @@ llvm::Value* Compiler::visitComparisonExpr(CFG::ComparisonExpr* expr) {
     llvm::Value* rhs = expr->rhs->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.op);
     // Only the sides that aren't known to be numbers at compile time need a runtime check
-    bool lnum = exprIsType(expr->lhs, types::getBasicType(types::TypeFlag::NUMBER));
-    bool rnum = exprIsType(expr->rhs, types::getBasicType(types::TypeFlag::NUMBER));
+    bool lnum = expr->lhs->exprType.subset_of(types::NUMBER);
+    bool rnum = expr->rhs->exprType.subset_of(types::NUMBER);
     if(!lnum || !rnum) {
         string err = fmt::format("Operator '{}' expects numbers, got '{}' and '{}'.", expr->dbgInfo.op.getLexeme(), "{}", "{}");
         _rt.createTypeCheckBinary(err, lhs, rhs, TypeHelper::getNumberTypeMasks(), !lnum, !rnum);
@@ -198,7 +188,7 @@ llvm::Value* Compiler::visitComparisonExpr(CFG::ComparisonExpr* expr) {
         case ComparisonOp::LESSEQ: val = builder.CreateFCmpOLE(lhs, rhs, "ole.tmp"); break;
         case ComparisonOp::GREAT: val = builder.CreateFCmpOGT(lhs, rhs, "ogt.tmp"); break;
         case ComparisonOp::GREATEQ: val = builder.CreateFCmpOGE(lhs, rhs, "oge.tmp"); break;
-        default: errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
+        default: std::unreachable();
     }
     return builder.CreateCall(safeGetFunc("encode_bool"), val);
 }
@@ -206,17 +196,14 @@ llvm::Value* Compiler::visitInstanceofExpr(CFG::InstanceofExpr* expr){
     llvm::Value* inst = expr->lhs->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.op);
 
-    auto typeWidth = _tyhelp.class_hierarchy(expr->className);
-    auto ty = expr->lhs->exprType;
+    auto& target = *expr->classType;
+    auto& ty = expr->lhs->exprType;
     llvm::Value* res = nullptr;
-    // An instance's class is its static class or a subclass of it, and hierarchy ranges are either nested or disjoint
-    if(ty->type == types::TypeFlag::INSTANCE){
-        auto [start, end] = _tyhelp.class_hierarchy(std::reinterpret_pointer_cast<types::InstanceType>(ty)->klass->name);
-        if(start >= typeWidth.first && end <= typeWidth.second) res = builder.getTrue();
-        else if(end <= typeWidth.first || start >= typeWidth.second) res = builder.getFalse();
-    } else if(ty->type != types::TypeFlag::ANY && ty->type != types::TypeFlag::UNKNOWN) res = builder.getFalse();
+    auto derived = [&](auto klass) { return klass->derives_from(target); };
+    if(std::ranges::none_of(types::classes(ty), derived)) res = builder.getFalse();
+    else if(ty.subset_of(types::INSTANCE) && std::ranges::all_of(types::classes(ty), derived)) res = builder.getTrue();
     if(!res) res = builder.CreateCall(safeGetFunc("is_inst_of_class"),
-        { inst, builder.getInt32(typeWidth.first), builder.getInt32(typeWidth.second) });
+        { inst, builder.getInt32(target.first), builder.getInt32(target.last) });
     // The helper answers with an i1; everything downstream expects an ESL Value
     return builder.CreateCall(safeGetFunc("encode_bool"), res);
 }
@@ -229,7 +216,7 @@ llvm::Value* Compiler::visitUnaryExpr(CFG::UnaryExpr* expr) {
         if (expr->opType >= UnaryOp::FNEG) return codegenNeg(rhs, expr->rhs->exprType, expr->opType, expr->dbgInfo.op);
 
         // If type is known to be a bool skip the runtime check and just execute the expr
-        if(!exprIsType(expr->rhs, types::getBasicType(types::TypeFlag::BOOL)))
+        if(!expr->rhs->exprType.subset_of(types::BOOL))
             _rt.createTypeCheckUnary("Operator '!' expects boolean value, got '{}'", rhs, TypeHelper::getBoolTypeMasks());
 
         return _tyhelp.CastToESLVal(builder.CreateXor(_tyhelp.ESLValTo(rhs, builder.getInt64Ty()), val_true ^ val_false));
@@ -248,9 +235,8 @@ llvm::Value* Compiler::visitLiteralExpr(CFG::LiteralExpr* expr) {
             return _tyhelp.CastToESLVal(builder.getInt64(val_null));
         case 3:
             return _ct.createESLString(get<string>(expr->val));
-        default: errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
+        default: std::unreachable();
     }
-    __builtin_unreachable();
 }
 
 llvm::Value* Compiler::visitHashmapExpr(CFG::HashmapExpr* expr) {
@@ -272,16 +258,16 @@ llvm::Value* Compiler::visitArrayExpr(CFG::ArrayExpr* expr) {
     vector<llvm::Value*> vals;
     for(auto mem : expr->fields)
         vals.push_back(mem->codegen(this));
-    
+
     auto arrNum = builder.getInt32(vals.size());
     auto arr = builder.CreateCall(safeGetFunc("alloc_arr"), {arrNum}, "array");
     // I think this should be faster than passing everything to "alloc_arr", but I could be wrong
     auto storage = _bridge.arr(arr).storage();
     llvm::Value* containsObj = builder.getInt1(0);
     for(int i = 0; i < vals.size(); i++){
-        bool nonRef = never_ref(expr->fields[i]->exprType);
-        storage.data(i, nonRef ? slot_kind::non_ref_val : slot_kind::val).store(vals[i]);
-        if(nonRef) continue;
+        auto kind = value_slot(expr->fields[i]->exprType);
+        storage.data(i, kind).store(vals[i]);
+        if(kind == slot_kind::non_ref_val) continue;
         containsObj = builder.CreateOr(
             containsObj, builder.CreateCall(safeGetFunc("is_obj"), vals[i])
         );
@@ -291,7 +277,7 @@ llvm::Value* Compiler::visitArrayExpr(CFG::ArrayExpr* expr) {
     storage.contains_obj().store(
         builder.CreateZExt(containsObj, builder.getInt8Ty()), llvm::AtomicOrdering::Release
     );
-   
+
     return arr;
 }
 
@@ -314,19 +300,19 @@ llvm::Value* Compiler::visitCollectionGet(CFG::CollectionGet* expr) {
     llvm::Value* field = expr->field->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.accessor);
 
-    bool optArrIndex = exprIsType(expr->field, types::getBasicType(types::TypeFlag::NUMBER));
-    bool optMapString = exprIsType(expr->field, types::getBasicType(types::TypeFlag::STRING));
+    bool optArrIndex = expr->field->exprType.subset_of(types::NUMBER);
+    bool optMapString = expr->field->exprType.subset_of(types::STRING);
 
-    if(exprIsComplexType(expr->collection, types::TypeFlag::ARRAY))
-        return getArrElement(collection, field, optArrIndex, expr->dbgInfo.accessor);
+    if(expr->collection->exprType.subset_of(types::ARRAY))
+        return getArrElement(collection, field, optArrIndex, expr->exprType, expr->dbgInfo.accessor);
 
-    if(exprIsComplexType(expr->collection, types::TypeFlag::HASHMAP))
+    if(expr->collection->exprType.subset_of(types::HASHMAP))
         return getMapElement(collection, field, optMapString, expr->dbgInfo.accessor);
 
     if(optArrIndex){
         _rt.createTypeCheckUnary("Expected an array for a number index, got '{}'.", collection,
                                  obj_type_masks(object::rt_type::ARRAY));
-        return getArrElement(collection, field, optArrIndex, expr->dbgInfo.accessor);
+        return getArrElement(collection, field, optArrIndex, expr->exprType, expr->dbgInfo.accessor);
     }
     if(optMapString){
         _rt.createTypeCheckUnary("Expected a hashmap for a string index, got '{}'.", collection,
@@ -346,7 +332,7 @@ llvm::Value* Compiler::visitCollectionGet(CFG::CollectionGet* expr) {
 
     // Reuses getArrElement and getMapElement
     builder.SetInsertPoint(isArray);
-    llvm::Value* arrVal = getArrElement(collection, field, optArrIndex, expr->dbgInfo.accessor);
+    llvm::Value* arrVal = getArrElement(collection, field, optArrIndex, expr->exprType, expr->dbgInfo.accessor);
     isArray = builder.GetInsertBlock();
     builder.CreateBr(mergeBB);
 
@@ -376,26 +362,24 @@ llvm::Value* Compiler::visitCollectionSet(CFG::CollectionSet* expr) {
     llvm::Value* val = expr->toStore->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.accessor);
 
-    bool optArrIndex = exprIsType(expr->field, types::getBasicType(types::TypeFlag::NUMBER));
-    bool optMapString = exprIsType(expr->field, types::getBasicType(types::TypeFlag::STRING));
-    bool optRhs = exprIsType(expr->toStore, types::getBasicType(types::TypeFlag::NUMBER));
-    bool rhsNonRef = never_ref(expr->toStore->exprType);
+    bool optArrIndex = expr->field->exprType.subset_of(types::NUMBER);
+    bool optMapString = expr->field->exprType.subset_of(types::STRING);
 
-    if(exprIsComplexType(expr->collection, types::TypeFlag::ARRAY))
-        return setArrElement(collection, field, val, optArrIndex, optRhs, rhsNonRef, expr->operationType,expr->dbgInfo.op);
+    if(expr->collection->exprType.subset_of(types::ARRAY))
+        return setArrElement(collection, field, val, optArrIndex, expr);
 
-    if(exprIsComplexType(expr->collection, types::TypeFlag::HASHMAP))
-        return setMapElement(collection, field, val, optMapString, optRhs, expr->operationType,expr->dbgInfo.op);
+    if(expr->collection->exprType.subset_of(types::HASHMAP))
+        return setMapElement(collection, field, val, optMapString, expr);
 
     if(optArrIndex){
         _rt.createTypeCheckUnary("Expected an array for a number index, got '{}'.", collection,
                                  obj_type_masks(object::rt_type::ARRAY));
-        return setArrElement(collection, field, val, optArrIndex, optRhs, rhsNonRef, expr->operationType,expr->dbgInfo.op);
+        return setArrElement(collection, field, val, optArrIndex, expr);
     }
     if(optMapString){
         _rt.createTypeCheckUnary("Expected a hashmap for a string index, got '{}'.", collection,
                                  obj_type_masks(object::rt_type::HASH_MAP));
-        return setMapElement(collection, field, val, optMapString, optRhs, expr->operationType,expr->dbgInfo.op);
+        return setMapElement(collection, field, val, optMapString, expr);
     }
 
     // Uses switch instead of chained comparisons, this should be faster?
@@ -410,15 +394,13 @@ llvm::Value* Compiler::visitCollectionSet(CFG::CollectionSet* expr) {
 
     // Reuses setArrElement and setMapElelent
     builder.SetInsertPoint(isArray);
-    llvm::Value* arrVal = setArrElement(collection, field, val, optArrIndex, optRhs, rhsNonRef, expr->operationType,
-                                        expr->dbgInfo.op);
+    llvm::Value* arrVal = setArrElement(collection, field, val, optArrIndex, expr);
     isArray = builder.GetInsertBlock();
     builder.CreateBr(mergeBB);
 
     F->insert(F->end(), isHashmap);
     builder.SetInsertPoint(isHashmap);
-    llvm::Value* mapVal = setMapElement(collection, field, val, optMapString, optRhs, expr->operationType,
-                                         expr->dbgInfo.op);
+    llvm::Value* mapVal = setMapElement(collection, field, val, optMapString, expr);
     isHashmap = builder.GetInsertBlock();
     builder.CreateBr(mergeBB);
 
@@ -453,24 +435,13 @@ llvm::Value* Compiler::visitConditionalExpr(CFG::ConditionalExpr* expr) {
 }
 
 llvm::Value* Compiler::visitCallExpr(CFG::CallExpr* expr) {
-    bool opt = exprIsComplexType(expr->callee, types::TypeFlag::FUNCTION);
     llvm::Value* closureVal = expr->callee->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.paren1);
     // First param of every function is reserved for closure ptr
     std::vector args = { closureVal };
     for(auto arg : expr->args) args.push_back(arg->codegen(this));
 
-    if(!opt)
-        return builder.CreateCall(_rt.createUnoptFunCall(closureVal, expr->args.size()), args);
-
-    auto funcType = std::reinterpret_pointer_cast<types::FunctionType>(expr->callee->exprType);
-    // TODO: this should be done in a separate pass
-    if(funcType->argCount != expr->args.size()){
-        errHandler.reportError(fmt::format("Function expects {} parameters, got {} arguments.", funcType->argCount, expr->args.size()),
-                                      expr->dbgInfo.paren1);
-        throw CompilerError("Incorrect number of arguments passed");
-    }
-    return builder.CreateCall(_tyhelp.ty_to_fn(funcType), args, "call.res");
+    return builder.CreateCall(_rt.createFunCall(closureVal, expr->callee->exprType, expr->args.size()), args, "call.res");
 }
 llvm::Value* Compiler::visitInvokeExpr(CFG::InvokeExpr* expr) {
     auto inst = expr->inst->codegen(this);
@@ -485,51 +456,28 @@ llvm::Value* Compiler::visitInvokeExpr(CFG::InvokeExpr* expr) {
         return res;
     };
 
-    if(exprIsComplexType(expr->inst, types::TypeFlag::INSTANCE)) {
-        auto &klass = classes[std::reinterpret_pointer_cast<types::InstanceType>(expr->inst->exprType)->klass->name];
-
-        return _inst_builder.optimizeInvoke({ inst, expr->field, *klass.ty }, klass.methodArrPtr, expr->args.size(), exec);
-    }
-    return _inst_builder.unoptimizedInvoke({ inst, expr->field }, expr->args.size(), exec);
+    return _inst_builder.invoke(inst, expr->inst->exprType, expr->field, expr->args.size(), exec);
 }
 
 llvm::Value* Compiler::visitNewExpr(CFG::NewExpr* expr) {
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.keyword);
-    Class& klass = classes[expr->className];
+    Class& klass = classes[expr->site.klass->name];
     // The runtime sizes the instance from the class' field count and memcpys the already nulled
     // field template in, so instantiation doesn't have to write each field.
     llvm::Value* raw = builder.CreateCall(safeGetFunc("create_inst"),
                                           {klass.classPtr, klass.fieldTemplatePtr}, "inst");
     llvm::Value* inst = RtInst::from_raw(_bridge, raw).to_val();
-    // The constructor's argCount counts 'this'
-    size_t params = 0;
-    if (klass.ty->methods.contains(klass.ty->ctor))
-        params = std::reinterpret_pointer_cast<types::FunctionType>(klass.ty->methods[klass.ty->ctor].first)->argCount - 1;
-    if(params != expr->args.size()){
-        errHandler.reportError(fmt::format("Constructor expects {} parameters, got {} arguments.", params, expr->args.size()),
-                               expr->dbgInfo.paren1);
-        throw CompilerError("Incorrect number of arguments passed");
-    }
-    if(!klass.ty->methods.contains(klass.ty->ctor)) return inst;
+    auto constructor = expr->site.klass->constructor();
+    if(!constructor) return inst;
 
-    auto [m_ty, m_idx] = klass.ty->methods[klass.ty->ctor];
-    auto fn  = _tyhelp.ty_to_fn(m_ty);
-    // Methods live inline in the class' method array, so the slot address is the closure; tag it
-    auto ptr = _ct.constObjToVal(
-        llvm::ConstantExpr::getInBoundsGetElementPtr(
-                _bridge.sty(bridge_ty::rt_closure_aligned),
-                klass.methodArrPtr, builder.getInt32(m_idx)
-            ),
-        RtClosure::tag
-    );
-    std::vector<llvm::Value*> args = { ptr, inst };
+    std::vector<llvm::Value*> args = { _tyhelp.method_closure(*constructor), inst };
     for(const auto& arg : expr->args) args.push_back(arg->codegen(this));
-    return builder.CreateCall(fn, args);
+    builder.CreateCall(_tyhelp.function(*constructor), args);
+    return inst;
 }
 
 //TODO: create a wrapper function that takes a single argument(param) in an array and then calls the function with them
 llvm::Value* Compiler::visitSpawnStmt(CFG::SpawnStmt* stmt){
-    // func being nonnull means we got optimized function
     if(stmt->call->type == CFG::NodeType::CALL){
         std::shared_ptr<CFG::CallExpr> expr = std::reinterpret_pointer_cast<CFG::CallExpr>(stmt->call);
         llvm::Value* closureVal = expr->callee->codegen(this);
@@ -538,21 +486,7 @@ llvm::Value* Compiler::visitSpawnStmt(CFG::SpawnStmt* stmt){
         for(const auto& arg : expr->args) args.push_back(arg->codegen(this));
         debugEmitter.emitNewLocation(builder, stmt->dbgInfo.keyword);
 
-        llvm::FunctionCallee callee;
-        if(!exprIsComplexType(expr->callee, types::TypeFlag::FUNCTION))
-            callee = _rt.createUnoptFunCall(closureVal, expr->args.size());
-        else{
-            // Safe cast because of opt
-            auto funcType = std::reinterpret_pointer_cast<types::FunctionType>(expr->callee->exprType);
-            // TODO: this should be done in a separate pass
-            if(funcType->argCount != expr->args.size()){
-                errHandler.reportError(fmt::format("Function expects {} parameters, got {} arguments.",
-                    funcType->argCount, expr->args.size()),expr->dbgInfo.paren1);
-                throw CompilerError("Incorrect number of arguments passed");
-            }
-            callee = _tyhelp.ty_to_fn(funcType);
-        }
-        setupThreadCreation(callee, args);
+        setupThreadCreation(_rt.createFunCall(closureVal, expr->callee->exprType, expr->args.size()), args);
     } else { // Must be NodeType::INVOKE
         std::shared_ptr<CFG::InvokeExpr> expr = std::reinterpret_pointer_cast<CFG::InvokeExpr>(stmt->call);
         auto encodedInst = expr->inst->codegen(this);
@@ -567,12 +501,7 @@ llvm::Value* Compiler::visitSpawnStmt(CFG::SpawnStmt* stmt){
             return builder.getInt64(0);
         };
 
-        if(exprIsComplexType(expr->inst, types::TypeFlag::INSTANCE)) {
-            auto &klass = classes[std::reinterpret_pointer_cast<types::InstanceType>(expr->inst->exprType)->klass->name];
-            _inst_builder.optimizeInvoke({ encodedInst, expr->field, *klass.ty }, klass.methodArrPtr, expr->args.size(), exec);
-            return nullptr;
-        }
-        return _inst_builder.unoptimizedInvoke({ encodedInst, expr->field }, expr->args.size(), exec);
+        _inst_builder.invoke(encodedInst, expr->inst->exprType, expr->field, expr->args.size(), exec);
     }
     return nullptr; // Stmts return nullptr on codegen
 }
@@ -580,10 +509,10 @@ llvm::Value* Compiler::visitSpawnStmt(CFG::SpawnStmt* stmt){
 llvm::Value* Compiler::visitCreateClosureExpr(CFG::CreateClosureExpr* expr) {
     // Creating a new compilerInfo sets us up with a clean slate for writing IR, the enclosing functions info
     // is stored in parserCurrent->enclosing
-    inProgressFuncs.emplace(startFuncDef(expr->fn->name, expr->fn->fnTy, expr->dbgInfo.keyword));
+    inProgressFuncs.emplace(startFuncDef(*expr->fn->fnTy, expr->dbgInfo.keyword));
 
     // Essentially copies all freevars out of the closure env and onto the machine stack
-    RtClosure cl = _bridge.closure(inProgressFuncs.top().fn->getArg(0));
+    RtClosure cl = _bridge.closure(inProgressFuncs.top()->getArg(0));
     for(int i = 0; i < expr->fn->freevars.size(); i++){
         auto& freevar = expr->fn->freevars[i];
         llvm::Value* tmp = cl.env(i).load();
@@ -598,12 +527,12 @@ llvm::Value* Compiler::visitCreateClosureExpr(CFG::CreateClosureExpr* expr) {
         stmt->codegen(this); // Codegen of statements returns nullptr, so we can safely discard it
 
     // Enclosing function become the active one, the function that was just compiled is stored in fn
-    auto lambda = inProgressFuncs.top().fn;
+    auto lambda = inProgressFuncs.top();
     inProgressFuncs.pop();
     debugEmitter.popScope(builder, expr->dbgInfo.keyword);
 
     // Set insertion point to the end of the enclosing function
-    builder.SetInsertPoint(&inProgressFuncs.top().fn->back());
+    builder.SetInsertPoint(&inProgressFuncs.top()->back());
 
     // Every function is converted to a closure(if even it has 0 freevars for ease of use when calling)
     // If expr->fn->freevars.size() is 0 then no array for freevars is allocated
@@ -612,7 +541,7 @@ llvm::Value* Compiler::visitCreateClosureExpr(CFG::CreateClosureExpr* expr) {
         builder.CreateCall(safeGetFunc("create_closure"), {
             llvm::ConstantExpr::getBitCast(lambda, builder.getPtrTy()),
             builder.getInt8(expr->fn->args.size()),
-            _ct.createConstStr(expr->fn->name),
+            _ct.createConstStr(expr->fn->fnTy->name),
             builder.getInt32(expr->fn->freevars.size())
         },
         "closure"
@@ -633,7 +562,7 @@ llvm::Value* Compiler::visitCreateClosureExpr(CFG::CreateClosureExpr* expr) {
 }
 
 llvm::Value* Compiler::visitFuncDecl(CFG::FuncDecl* stmt) {
-    inProgressFuncs.emplace(startFuncDef(stmt->fn->name, stmt->fn->fnTy, stmt->dbgInfo.name));
+    inProgressFuncs.emplace(startFuncDef(*stmt->fn->fnTy, stmt->dbgInfo.name));
 
     declareFuncArgs(stmt->fn->args);
 
@@ -641,17 +570,17 @@ llvm::Value* Compiler::visitFuncDecl(CFG::FuncDecl* stmt) {
         s->codegen(this); // Codegen of statements returns nullptr, so we can safely discard it
 
     // Enclosing function become the active one, the function that was just compiled is stored in fn
-    auto fn = inProgressFuncs.top().fn;
+    auto fn = inProgressFuncs.top();
     inProgressFuncs.pop();
     debugEmitter.popScope(builder, stmt->dbgInfo.keyword);
 
     // Set insertion point to the end of the enclosing function
-    builder.SetInsertPoint(&inProgressFuncs.top().fn->back());
+    builder.SetInsertPoint(&inProgressFuncs.top()->back());
     // Every function is converted to a closure(even if it has 0 freevars) for ease of use when calling
     // Since this is a global function declaration number of freevars is always going to be 0
     auto typeErasedFn = llvm::ConstantExpr::getBitCast(fn, builder.getPtrTy());
     llvm::Constant* fnC = RtClosure::const_build(_bridge, stmt->fn->args.size(), 0, typeErasedFn,
-                                                 _ct.createConstStr(stmt->fn->name));
+                                                 _ct.createConstStr(stmt->fn->fnTy->name));
 
     llvm::Constant* fnLoc = _ct.storeConstObj(fnC);
     auto gv = (llvm::dyn_cast<llvm::GlobalVariable>(variables.at(stmt->globalVarUuid)));
@@ -778,107 +707,82 @@ llvm::Value* Compiler::visitSwitchStmt(CFG::SwitchStmt* stmt) {
     return nullptr; // Stmts return nullptr on codegen
 }
 
-llvm::Value* Compiler::visitClassDecl(CFG::ClassDecl* stmt) {
-    auto name = _ct.createConstStr(stmt->fullName);
-    auto fieldsLen = stmt->classType->fields.size();
-    auto methodsLen = stmt->classType->methods.size();
+void Compiler::declareClass(CFG::ClassDecl& decl) {
+    auto name = _ct.createConstStr(decl.fullName);
+    auto fieldsLen = decl.classType->fields.size();
+    auto methodsLen = decl.classType->methods.size();
     // Generates functions to call when type of instance is not known at compile time to get the index into the field/method array
-    auto fieldsFunc = createStrToIdxFunc(stmt->classType, false);
-    auto methodsFunc = createStrToIdxFunc(stmt->classType, true);
-    // Result of a dfs done on the class graph
-    auto [hierarchyStart, hierarchyEnd] = _tyhelp.class_hierarchy(stmt->fullName);
+    auto fieldsFunc = createStrToIdxFunc(decl.fullName + "fieldChoose", decl.classType->fields);
+    auto methodsFunc = createStrToIdxFunc(decl.fullName + ":methodChoose", decl.classType->methods);
 
-    vector<llvm::Constant*> methods(stmt->classType->methods.size());
+    vector<llvm::Constant*> methods(decl.classType->methods.size());
     // Copy all methods of parent class, these can then be (possibly) overriden
-    if(classes.contains(stmt->parentClassName)){
+    if(classes.contains(decl.parentClassName)){
         int i = 0;
-        for(llvm::Constant* parentMethod : classes[stmt->parentClassName].methodArr){
+        for(llvm::Constant* parentMethod : classes[decl.parentClassName].methodArr){
             methods[i++] = parentMethod;
         }
     }
     // The closure goes through a class check on `this`, callers that know the class call methodFn directly
-    fastMap<string, llvm::Function*> checkedFns;
-    for(auto& [mName, method] : stmt->methods){
-        llvm::Function* methodFn = declareFunction(method.first.code->fnTy);
-        methodFn->setName(stmt->fullName + mName);
+    vector<llvm::Function*> checkedFns(methodsLen);
+    for(auto& [method, slot] : decl.methods | std::views::values){
+        llvm::Function* methodFn = _tyhelp.function(*method.code->fnTy);
         auto checked = llvm::Function::Create(methodFn->getFunctionType(), llvm::Function::PrivateLinkage,
                                               methodFn->getName() + ".checked", curModule.get());
-        checkedFns[mName] = checked;
+        checkedFns[slot] = checked;
         // Creates an ObjClosure associated with this method
-        methods[method.second] = _ct.createMethodObj(method.first.code->name, method.first.code->args.size(), checked);
+        methods[slot] = _ct.createMethodObj(method.code->fnTy->name, method.code->args.size(), checked);
     }
     // comp_class has no gc header: it is emitted by the compiler and never allocated at runtime.
     // const_build appends the method array and owns the tail padding that keeps it 16 byte aligned.
-    llvm::Constant* obj = CompClass::const_build(_bridge, methodsLen, fieldsLen, hierarchyStart,
-        hierarchyEnd, name, methodsFunc, fieldsFunc, methods);
+    llvm::Constant* obj = CompClass::const_build(_bridge, methodsLen, fieldsLen, decl.classType->first,
+        decl.classType->last, name, methodsFunc, fieldsFunc, methods);
     llvm::GlobalVariable* klass = new llvm::GlobalVariable(*curModule, obj->getType(), false,
                                                            llvm::GlobalVariable::PrivateLinkage, obj);
     // The method array is tagged as an object, so the class has to start 16 byte aligned
     klass->setAlignment(llvm::Align(16));
+    classes[decl.fullName] = { klass, _inst_builder.createFieldTemplate(fieldsLen), methods };
+
+    // Methods live inline in the class' method array
     // ArrayRef can't be taken out into its own thing because it causes a segfault for some reason
     llvm::Constant* methodArrPtr = llvm::ConstantExpr::getInBoundsGetElementPtr(obj->getType(), klass,
         llvm::ArrayRef<llvm::Constant*>({builder.getInt32(0), builder.getInt32(1)}));
-    // Associates a full class name with the class object and its field template
-    classes[stmt->fullName] = Class(klass, _inst_builder.createFieldTemplate(fieldsLen),
-        stmt->classType, methods, methodArrPtr);
+    for(auto& [method, slot] : decl.methods | std::views::values){
+        auto closure = llvm::ConstantExpr::getInBoundsGetElementPtr(
+            _bridge.sty(bridge_ty::rt_closure_aligned), methodArrPtr, builder.getInt32(slot));
+        _tyhelp.add_method(*method.code->fnTy, checkedFns[slot], _ct.constObjToVal(closure, RtClosure::tag));
+    }
+}
 
-    for(auto& [mName, method] : stmt->methods)
-        codegenMethod(stmt->fullName, method.first, checkedFns[mName], builder.getInt32(hierarchyStart),
-                      builder.getInt32(hierarchyEnd));
+llvm::Value* Compiler::visitClassDecl(CFG::ClassDecl* stmt) {
+    for(auto& method : stmt->methods | std::views::values)
+        codegenMethod(stmt->fullName, method.first, builder.getInt32(stmt->classType->first),
+                      builder.getInt32(stmt->classType->last));
     return nullptr; // Stmts return nullptr on codegen
 }
 
 llvm::Value* Compiler::visitInstGet(CFG::InstGet* expr) {
     auto inst = expr->instance->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.field);
-    if(exprIsComplexType(expr->instance, types::TypeFlag::INSTANCE)) {
-        auto &klass = classes[std::reinterpret_pointer_cast<types::InstanceType>(expr->instance->exprType)->klass->name];
-        return _inst_builder.optimizeInstGet({ inst, expr->field, *klass.ty }, klass.methodArrPtr);
-    }
-    return _inst_builder.instGetUnoptimized({ inst, expr->field });
+    return _inst_builder.instGet(inst, expr->instance->exprType, expr->field);
 }
 llvm::Value* Compiler::visitInstSet(CFG::InstSet* expr) {
     auto inst = expr->instance->codegen(this);
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.field);
-    llvm::Value* fieldPtr = nullptr;
-    if(exprIsComplexType(expr->instance, types::TypeFlag::INSTANCE)) {
-        auto &klass = classes[std::reinterpret_pointer_cast<types::InstanceType>(expr->instance->exprType)->klass->name];
-        fieldPtr = _inst_builder.getOptInstFieldPtr({ inst, expr->field, *klass.ty });
-    }else
-        fieldPtr = _inst_builder.getUnoptInstFieldPtr({ inst, expr->field });
+    auto fieldPtr = _inst_builder.instFieldPtr(inst, expr->instance->exprType, expr->field);
     auto val = expr->toStore->codegen(this);
 
-    if(expr->operationType == CFG::SetType::SET){
-        bool nonRef = never_ref(expr->toStore->exprType);
-        store_val(_bridge, fieldPtr, val, nonRef);
-        if(!nonRef)
-            builder.CreateCall(safeGetFunc("gc_write_barrier"), { val });
-        return val;
-    }
-    if(expr->operationType == CFG::SetType::ADD_SET){
-        // Special case because of strings
-        auto storedVal = _bridge.call("gc_read_val", { fieldPtr });
-        val = codegenBinaryAdd(storedVal, val, expr->dbgInfo.op, nullptr, expr->toStore->exprType);
-        // Adding a number can only give a number
-        bool num = exprIsType(expr->toStore, types::getBasicType(types::TypeFlag::NUMBER));
-        store_val(_bridge, fieldPtr, val, num);
-        if(!num)
-            builder.CreateCall(safeGetFunc("gc_write_barrier"), { val });
-        return val;
-    }
-    auto storedField = _bridge.call("gc_read_val", { fieldPtr });
-    if(!exprIsType(expr->toStore, types::getBasicType(types::TypeFlag::NUMBER))) {
+    auto fieldTy = types::member_type(expr->instance->exprType, expr->field);
+    if(expr->operationType != CFG::SetType::SET){
+        auto storedField = val_slot(_bridge, fieldPtr, fieldTy).load();
         string err = fmt::format("Operator '{}' expects numbers, field '{}' is '{}', rhs is '{}'.",
                                  expr->dbgInfo.op.getLexeme(), expr->field, "{}", "{}");
-        _rt.createTypeCheckBinary(err, storedField, val, TypeHelper::getNumberTypeMasks());
-    }else{
-        string err = fmt::format("Operator '{}' expects numbers, field '{}' is '{}'.", expr->dbgInfo.op.getLexeme(), expr->field, "{}");
-        _rt.createTypeCheckUnary(err, storedField, TypeHelper::getNumberTypeMasks());
+        val = codegenCompound(expr->operationType, storedField, val, fieldTy, expr->toStore->exprType, err, expr->dbgInfo.op);
     }
-
-    // The other compound operators always produce a number
-    val = _tyhelp.CastToESLVal(decoupleSetOperation(storedField, val, expr->operationType, expr->dbgInfo.op));
-    store_val(_bridge, fieldPtr, val, true);
+    auto slot = val_slot(_bridge, fieldPtr, expr->exprType);
+    slot.store(val);
+    if(slot.kind() == slot_kind::val)
+        builder.CreateCall(safeGetFunc("gc_write_barrier"), { val });
     return val;
 }
 
@@ -901,23 +805,9 @@ void Compiler::setupModule(const llvm::DataLayout& DL){
     curModule->setTargetTriple(llvm::Triple(targetTriple));
 }
 
-llvm::Function* Compiler::declareFunction(const std::shared_ptr<types::FunctionType> fnType){
-    // First argument is always the thread data ptr
-    vector<llvm::Type*> params {};
-    // Second argument is always the closure structure
-    for(int i = 0; i < fnType->argCount + 1; i++) params.push_back(_tyhelp.getESLValType());
-    llvm::FunctionType* fty = llvm::FunctionType::get(_tyhelp.getESLValType(), params, false);
-    auto tmp = llvm::Function::Create(fty, llvm::Function::PrivateLinkage, "thunk", curModule.get());
-    _tyhelp.set_fn_attrs(tmp);
-    tmp->setGC("statepoint-example");
-    // Creates a connection between function types and functions
-    _tyhelp.add_fn_mapping(fnType, tmp);
-    return tmp;
-}
-
 llvm::Function* Compiler::codegenModule(const CFG::typed_module& module){
     llvm::FunctionType* FT = llvm::FunctionType::get(builder.getVoidTy(),false);
-    auto init = llvm::Function::Create(FT, llvm::Function::PrivateLinkage, module.init->name, curModule.get());
+    auto init = llvm::Function::Create(FT, llvm::Function::PrivateLinkage, module.init->fnTy->name, curModule.get());
     _tyhelp.set_fn_attrs(init);
     init->setGC("statepoint-example");
     init->addFnAttr(llvm::Attribute::AttrKind::NoInline);
@@ -958,26 +848,11 @@ void Compiler::createMainEntrypoint(string entrypointName, const vector<llvm::Fu
 
 void Compiler::pastAllocas(std::function<void(llvm::IRBuilder<>&)> func) {
     llvm::IRBuilder<> tempBuilder(*ctx);
-    tempBuilder.SetInsertPointPastAllocas(inProgressFuncs.top().fn);
+    tempBuilder.SetInsertPointPastAllocas(inProgressFuncs.top());
     func(tempBuilder);
 }
 
 #pragma region helpers
-
-// Compile time type checking
-bool Compiler::exprIsType(const typedExprPtr expr, const types::tyPtr ty){
-    return types::types_equal(expr->exprType, ty);
-}
-bool Compiler::exprIsType(const typedExprPtr expr1, const typedExprPtr expr2, const types::tyPtr ty) {
-    return exprIsType(expr1, ty) && exprIsType(expr2, ty);
-}
-bool Compiler::exprIsComplexType(const typedExprPtr expr, const types::TypeFlag flag){
-    return expr->exprType->type == flag;
-}
-
-
-// Runtime type checking
-
 
 void Compiler::create_if(llvm::Value* cond, std::function<void()> then, std::function<void()> _else) {
     llvm::Function *F = builder.GetInsertBlock()->getParent();
@@ -998,11 +873,10 @@ void Compiler::create_if(llvm::Value* cond, std::function<void()> then, std::fun
 }
 
 // Codegen functions
-llvm::Value* Compiler::codegenBinaryAdd(llvm::Value* lhs, llvm::Value* rhs, Token op, types::tyPtr lhsTy, types::tyPtr rhsTy){
+llvm::Value* Compiler::codegenBinaryAdd(llvm::Value* lhs, llvm::Value* rhs, Token op, const types::type& lhsTy, const types::type& rhsTy){
     debugEmitter.emitNewLocation(builder, op);
-    auto is = [](const types::tyPtr& ty, types::TypeFlag flag) { return ty && ty->type == flag; };
-    bool lnum = is(lhsTy, types::TypeFlag::NUMBER), rnum = is(rhsTy, types::TypeFlag::NUMBER);
-    bool lstr = is(lhsTy, types::TypeFlag::STRING), rstr = is(rhsTy, types::TypeFlag::STRING);
+    bool lnum = lhsTy.subset_of(types::NUMBER), rnum = rhsTy.subset_of(types::NUMBER);
+    bool lstr = lhsTy.subset_of(types::STRING), rstr = rhsTy.subset_of(types::STRING);
     // One side known to be a number or a string decides the addition, the other side then only needs a check
     if(lnum || rnum || lstr || rstr){
         bool num = lnum || rnum;
@@ -1038,15 +912,12 @@ llvm::Value* Compiler::codegenBinaryAdd(llvm::Value* lhs, llvm::Value* rhs, Toke
     );
     return builder.Insert(phi);
 }
-llvm::Value* Compiler::codegenTruthy(llvm::Value* val, const types::tyPtr& ty){
-    switch(ty->type){
-        case types::TypeFlag::BOOL: return builder.CreateCall(safeGetFunc("decode_bool"), val);
-        case types::TypeFlag::NIL: return builder.getFalse();
-        case types::TypeFlag::ANY:
-        case types::TypeFlag::UNKNOWN: return builder.CreateCall(safeGetFunc("is_truthy"), val);
-        // Numbers, strings and objects are always truthy
-        default: return builder.getTrue();
-    }
+llvm::Value* Compiler::codegenTruthy(llvm::Value* val, const types::type& ty){
+    if(ty.subset_of(types::BOOL)) return builder.CreateCall(safeGetFunc("decode_bool"), val);
+    if(ty.subset_of(types::NIL)) return builder.getFalse();
+    // Numbers, strings and objects are always truthy
+    if(!ty.intersects(types::BOOL | types::NIL)) return builder.getTrue();
+    return builder.CreateCall(safeGetFunc("is_truthy"), val);
 }
 llvm::Value* Compiler::codegenLogicOps(const typedExprPtr expr1, const typedExprPtr expr2, const CFG::ComparisonOp op){
     auto phi = llvm::PHINode::Create(builder.getInt1Ty(), 2);
@@ -1075,11 +946,11 @@ llvm::Value* Compiler::codegenCmp(const typedExprPtr expr1, const typedExprPtr e
     // other value types are compared as 64 bit ints since every object is unique(strings are interned)
 
     // Optimizations if types are known, no need to do runtime checks
-    const auto numTy = types::getBasicType(types::TypeFlag::NUMBER);
-    const auto stringTy = types::getBasicType(types::TypeFlag::STRING);
+    auto& ty1 = expr1->exprType;
+    auto& ty2 = expr2->exprType;
     // Anything that isn't a number is a NaN when read as a double, so one side known to be a number makes
     // fcmp exact. une, so that NaN != NaN like on the generic path
-    if(exprIsType(expr1, numTy) || exprIsType(expr2, numTy)){
+    if(ty1.subset_of(types::NUMBER) || ty2.subset_of(types::NUMBER)){
         lhs = _tyhelp.ESLValTo(lhs, builder.getDoubleTy());
         rhs = _tyhelp.ESLValTo(rhs, builder.getDoubleTy());
 
@@ -1092,10 +963,10 @@ llvm::Value* Compiler::codegenCmp(const typedExprPtr expr1, const typedExprPtr e
         if(!neg) return res;
         return _tyhelp.CastToESLVal(builder.CreateXor(_tyhelp.ESLValTo(res, builder.getInt64Ty()), val_true ^ val_false));
     };
-    if(exprIsType(expr1, expr2, stringTy)) return strCmp();
+    if(ty1.subset_of(types::STRING) && ty2.subset_of(types::STRING)) return strCmp();
     // Only another string can equal a string
-    if(exprIsType(expr1, stringTy) || exprIsType(expr2, stringTy)){
-        auto other = exprIsType(expr1, stringTy) ? rhs : lhs;
+    if(ty1.subset_of(types::STRING) || ty2.subset_of(types::STRING)){
+        auto other = ty1.subset_of(types::STRING) ? rhs : lhs;
         auto phi = llvm::PHINode::Create(_tyhelp.getESLValType(), 2);
         create_if(builder.CreateCall(safeGetFunc("is_rt_type"), {other, builder.getInt8(+object::rt_type::STRING)}),
             [&]() {
@@ -1112,11 +983,7 @@ llvm::Value* Compiler::codegenCmp(const typedExprPtr expr1, const typedExprPtr e
         return builder.Insert(phi);
     }
     // Values of these types are equal exactly when their bits are, whatever the other side holds
-    auto byBits = [](const types::tyPtr& ty) {
-        return ty->type != types::TypeFlag::NUMBER && ty->type != types::TypeFlag::STRING &&
-               ty->type != types::TypeFlag::ANY && ty->type != types::TypeFlag::UNKNOWN;
-    };
-    if(byBits(expr1->exprType) || byBits(expr2->exprType)){
+    if(!ty1.intersects(types::NUMBER | types::STRING) || !ty2.intersects(types::NUMBER | types::STRING)){
         auto val = neg ? builder.CreateICmpNE(lhs, rhs, "icmpne") : builder.CreateICmpEQ(lhs, rhs, "icmp.eq");
         return builder.CreateCall(safeGetFunc("encode_bool"), val);
     }
@@ -1153,9 +1020,9 @@ llvm::Value* Compiler::codegenCmp(const typedExprPtr expr1, const typedExprPtr e
     );
     return builder.Insert(phi);
 }
-llvm::Value* Compiler::codegenNeg(llvm::Value* rhs, const types::tyPtr type, CFG::UnaryOp op, Token dbg){
+llvm::Value* Compiler::codegenNeg(llvm::Value* rhs, const types::type& type, CFG::UnaryOp op, Token dbg){
     // If rhs is known to be a number, no need for the type check
-    if(type != types::getBasicType(types::TypeFlag::NUMBER)){
+    if(!type.subset_of(types::NUMBER)){
         string err = fmt::format("Operator '{}' expects a number, got '{}'.", dbg.getLexeme(), "{}");
         _rt.createTypeCheckUnary(err, rhs, TypeHelper::getNumberTypeMasks());
     }
@@ -1184,16 +1051,15 @@ llvm::Value * Compiler::codegenIncrement(const CFG::UnaryOp op, const typedExprP
     if(expr->type == CFG::NodeType::INST_GET)
         return codegenInstIncrement(op, std::reinterpret_pointer_cast<CFG::InstGet>(expr), dbg);
 
-    // TODO: error
-    errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
-    return nullptr;
+    // The parser rejects everything else
+    std::unreachable();
 }
 // Reuses var read and var store
 llvm::Value * Compiler::codegenVarIncrement(const CFG::UnaryOp op, const std::shared_ptr<CFG::VarRead> expr, Token dbg) {
-    llvm::Value* val = codegenVarRead(expr->varPtr);
+    llvm::Value* val = codegenVarRead(expr->varPtr, expr->exprType);
     debugEmitter.emitNewLocation(builder, dbg);
     // Right now we can only increment numbers, maybe change this when adding iterators?
-    if(!exprIsType(expr, types::getBasicType(types::TypeFlag::NUMBER))){
+    if(!expr->exprType.subset_of(types::NUMBER)){
         string err = fmt::format("Operator '{}' expects a number, but got '{}'.", dbg.getLexeme(), "{}");
         _rt.createTypeCheckUnary(err, val, TypeHelper::getNumberTypeMasks());
     }
@@ -1202,40 +1068,34 @@ llvm::Value * Compiler::codegenVarIncrement(const CFG::UnaryOp op, const std::sh
     if(op == CFG::UnaryOp::INC_POST) res = builder.CreateFAdd(res, llvm::ConstantFP::get(builder.getDoubleTy(), 1.));
     else res = builder.CreateFSub(res, llvm::ConstantFP::get(builder.getDoubleTy(), 1.));
     res = _tyhelp.CastToESLVal(res);
-    codegenVarStore(expr->varPtr, res, true);
+    codegenVarStore(expr->varPtr, res, types::NUMBER);
     return val;
 }
 llvm::Value * Compiler::codegenInstIncrement(const CFG::UnaryOp op, const std::shared_ptr<CFG::InstGet> expr, Token dbg) {
     auto inst = expr->instance->codegen(this);
 
-    llvm::Value* fieldPtr = nullptr;
-    // If type of instance if known optimize getting pointer to field
-    if(exprIsComplexType(expr->instance, types::TypeFlag::INSTANCE)) {
-        auto &klass = classes[std::reinterpret_pointer_cast<types::InstanceType>(expr->instance->exprType)->klass->name];
-        fieldPtr = _inst_builder.getOptInstFieldPtr({ inst, expr->field, *klass.ty});
-    }else{
-        fieldPtr = _inst_builder.getUnoptInstFieldPtr({ inst, expr->field });
-    }
-    llvm::Value* storedField = _bridge.call("gc_read_val", { fieldPtr });
+    auto fieldPtr = _inst_builder.instFieldPtr(inst, expr->instance->exprType, expr->field);
+    llvm::Value* storedField = val_slot(_bridge, fieldPtr, expr->exprType).load();
     // Set debug to operator after getting field for more correct error messages
     debugEmitter.emitNewLocation(builder, dbg);
-    string err = fmt::format("Operator '{}' expects a number, field '{}' is '{}'.", dbg.getLexeme(), expr->field, "{}");
-    _rt.createTypeCheckUnary(err, storedField, TypeHelper::getNumberTypeMasks());
+    if(!expr->exprType.subset_of(types::NUMBER)){
+        string err = fmt::format("Operator '{}' expects a number, field '{}' is '{}'.", dbg.getLexeme(), expr->field, "{}");
+        _rt.createTypeCheckUnary(err, storedField, TypeHelper::getNumberTypeMasks());
+    }
 
     llvm::Value* res = _tyhelp.ESLValTo(storedField, builder.getDoubleTy());
     if(op == CFG::UnaryOp::INC_POST) res = builder.CreateFAdd(res, llvm::ConstantFP::get(builder.getDoubleTy(), 1.));
     else res = builder.CreateFSub(res, llvm::ConstantFP::get(builder.getDoubleTy(), 1.));
 
     res = _tyhelp.CastToESLVal(res);
-    store_val(_bridge, fieldPtr, res, true);
+    val_slot(_bridge, fieldPtr, types::NUMBER).store(res);
     return storedField;
 }
 
 // Function codegen helpers
-llvm::Function* Compiler::startFuncDef(const string &name, const std::shared_ptr<types::FunctionType> fnTy, Token& loc){
-    auto fn = declareFunction(fnTy);
-    fn->setName(name);
-    debugEmitter.addNewFunc(builder, fn, *fnTy, loc);
+llvm::Function* Compiler::startFuncDef(types::FunctionType& fnTy, Token& loc){
+    auto fn = _tyhelp.function(fnTy);
+    debugEmitter.addNewFunc(builder, fn, fnTy, loc);
 
     llvm::BasicBlock* BB = llvm::BasicBlock::Create(*ctx, "entry", fn);
     builder.SetInsertPoint(BB);
@@ -1251,11 +1111,22 @@ void Compiler::declareFuncArgs(const vector<std::shared_ptr<CFG::VarDecl>>& args
         // Don't need to use temp builder when creating alloca since this happens in the first basicblock of the function
         // Since closures capture by value we can make everything a stack variable
         varPtr = builder.CreateAlloca(_tyhelp.getESLValType(), nullptr, var->dbgInfo.varName.getLexeme());
-        builder.CreateStore(inProgressFuncs.top().fn->getArg(argIndex++), varPtr);
+        builder.CreateStore(inProgressFuncs.top()->getArg(argIndex++), varPtr);
         debugEmitter.addLocalVarDecl(builder, varPtr, var->dbgInfo.varName, true, argIndex);
         // Insert the argument into the pool of variables
         variables.insert_or_assign(var->uuid, varPtr);
     }
+}
+
+static bool isPostfix(CFG::SetType op){ return op == CFG::SetType::INC_POST || op == CFG::SetType::DEC_POST; }
+
+llvm::Value* Compiler::codegenCompound(CFG::SetType op, llvm::Value* stored, llvm::Value* val, const types::type& storedTy,
+                                       const types::type& valTy, const string& err, Token dbg){
+    // Also adds strings
+    if(op == CFG::SetType::ADD_SET) return codegenBinaryAdd(stored, val, dbg, storedTy, valTy);
+    bool storedNum = storedTy.subset_of(types::NUMBER), valNum = valTy.subset_of(types::NUMBER);
+    if(!storedNum || !valNum) _rt.createTypeCheckBinary(err, stored, val, TypeHelper::getNumberTypeMasks(), !storedNum, !valNum);
+    return _tyhelp.CastToESLVal(decoupleSetOperation(stored, val, op, dbg));
 }
 
 llvm::Value* Compiler::decoupleSetOperation(llvm::Value* storedVal, llvm::Value* newVal, CFG::SetType opTy, Token dbg){
@@ -1291,7 +1162,7 @@ llvm::Value* Compiler::decoupleSetOperation(llvm::Value* storedVal, llvm::Value*
     // This will never be hit
 }
 
-llvm::Value* Compiler::getArrElement(llvm::Value* arr, llvm::Value* field, bool opt, Token dbg){
+llvm::Value* Compiler::getArrElement(llvm::Value* arr, llvm::Value* field, bool opt, const types::type& elemTy, Token dbg){
     if(!opt) _rt.createTypeCheckUnary("Array accessor must be a number, got '{}'.", field, TypeHelper::getNumberTypeMasks());
     // Check the index first because we need the untagged version of the index for error reporting
     _rt.createArrBoundsCheck("Index {} outside of array range, array size is {}.", arr, field);
@@ -1299,7 +1170,7 @@ llvm::Value* Compiler::getArrElement(llvm::Value* arr, llvm::Value* field, bool 
     field = builder.CreateFPToSI(field, builder.getInt64Ty());
 
 
-    return _bridge.arr(arr).storage().data(field).load();
+    return _bridge.arr(arr).storage().data(field, value_slot(elemTy)).load();
 }
 
 llvm::Value* Compiler::getMapElement(llvm::Value* map, llvm::Value* field, bool opt, Token dbg){
@@ -1312,83 +1183,52 @@ llvm::Value* Compiler::getMapElement(llvm::Value* map, llvm::Value* field, bool 
 }
 
 // arr_write_barrier must be emitted after the storage write, and isn't needed for a Value that is never a reference
-llvm::Value* Compiler::setArrElement(llvm::Value* arr, llvm::Value* index, llvm::Value* val, bool optIdx, bool optVal,
-                                     bool valNonRef, CFG::SetType opTy, Token dbg){
+llvm::Value* Compiler::setArrElement(llvm::Value* arr, llvm::Value* index, llvm::Value* val, bool optIdx, CFG::CollectionSet* expr){
     if(!optIdx) _rt.createTypeCheckUnary("Array accessor must be a number, got '{}'.", index, TypeHelper::getNumberTypeMasks());
 
     _rt.createArrBoundsCheck("Index {} outside of array range, array size is {}.", arr, index);
     index = _tyhelp.ESLValTo(index, builder.getDoubleTy());
     index = builder.CreateFPToUI(index, builder.getInt64Ty());
     RtArr arrObj = _bridge.arr(arr);
-    // Adding a number, or any other compound operator, can only give a number
-    bool nonRef = opTy == CFG::SetType::SET ? valNonRef : opTy != CFG::SetType::ADD_SET || optVal;
-    field_ref elem = arrObj.storage().data(index, nonRef ? slot_kind::non_ref_val : slot_kind::val);
-
-    if(opTy == CFG::SetType::SET){
-        elem.store(val);
-        if(!nonRef) builder.CreateCall(safeGetFunc("arr_write_barrier"), {arrObj.ptr(), val});
-        return val;
+    auto storage = arrObj.storage();
+    llvm::Value* storedVal = nullptr;
+    if(expr->operationType != CFG::SetType::SET){
+        auto elemTy = types::element_type(expr->collection->exprType.intersection(types::ARRAY));
+        storedVal = storage.data(index, value_slot(elemTy)).load();
+        val = codegenCompound(expr->operationType, storedVal, val, elemTy, expr->toStore->exprType,
+                              "Operator expects numbers, array element is '{}', rhs is '{}'.", expr->dbgInfo.op);
     }
-    if(opTy == CFG::SetType::ADD_SET){
-        // Special case because of strings
-        auto storedVal = elem.load();
-        val = codegenBinaryAdd(storedVal, val, dbg, nullptr, optVal ? types::getBasicType(types::TypeFlag::NUMBER) : nullptr);
-        elem.store(val);
-        if(!nonRef) builder.CreateCall(safeGetFunc("arr_write_barrier"), {arrObj.ptr(), val});
-        return val;
-    }
-    auto storedVal = elem.load();
-    if(!optVal) {
-        _rt.createTypeCheckBinary("Operator expects numbers, array element is '{}', rhs is '{}'.", storedVal, val, TypeHelper::getNumberTypeMasks());
-    }else{
-        _rt.createTypeCheckUnary("Operator expects numbers, array element is '{}'.", storedVal, TypeHelper::getNumberTypeMasks());
-    }
-
-    val = _tyhelp.CastToESLVal(decoupleSetOperation(storedVal, val, opTy, dbg));
+    auto elem = storage.data(index, value_slot(expr->exprType));
     elem.store(val);
-    return opTy == CFG::SetType::INC_POST || opTy == CFG::SetType::DEC_POST ? storedVal : val;
+    if(elem.kind() == slot_kind::val) builder.CreateCall(safeGetFunc("arr_write_barrier"), {arrObj.ptr(), val});
+    return isPostfix(expr->operationType) ? storedVal : val;
 }
-llvm::Value* Compiler::setMapElement(llvm::Value* map, llvm::Value* field, llvm::Value* val, bool optIdx, bool optVal,
-                                     CFG::SetType opTy, Token dbg){
+llvm::Value* Compiler::setMapElement(llvm::Value* map, llvm::Value* field, llvm::Value* val, bool optIdx, CFG::CollectionSet* expr){
     if(!optIdx) _rt.createTypeCheckUnary("Map accessor must be a string, got '{}'.", field,
                                   obj_type_masks(object::rt_type::STRING));
 
     map = builder.CreateCall(safeGetFunc("decode_obj"), map);
     field = builder.CreateCall(safeGetFunc("decode_obj"), field);
-
-    if(opTy == CFG::SetType::SET){
-        builder.CreateCall(safeGetFunc("hashmap_set"), {map, field, val});
-        return val;
+    llvm::Value* storedVal = nullptr;
+    if(expr->operationType != CFG::SetType::SET){
+        auto elemTy = types::element_type(expr->collection->exprType.intersection(types::HASHMAP));
+        storedVal = builder.CreateCall(safeGetFunc("hashmap_get"), {map, field});
+        val = codegenCompound(expr->operationType, storedVal, val, elemTy, expr->toStore->exprType,
+                              "Operator expects numbers, array element is '{}', rhs is '{}'.", expr->dbgInfo.op);
     }
-    if(opTy == CFG::SetType::ADD_SET){
-        // Special case because of strings
-        auto storedVal = builder.CreateCall(safeGetFunc("hashmap_get"), {map, field});
-        val = codegenBinaryAdd(storedVal, val, dbg, nullptr, optVal ? types::getBasicType(types::TypeFlag::NUMBER) : nullptr);
-        builder.CreateCall(safeGetFunc("hashmap_set"), {map, field, val});
-        return val;
-    }
-    auto storedVal = builder.CreateCall(safeGetFunc("hashmap_get"), {map, field});
-    if(!optVal)
-        _rt.createTypeCheckBinary("Operator expects numbers, array element is '{}', rhs is '{}'.", storedVal, val, TypeHelper::getNumberTypeMasks());
-    else
-        _rt.createTypeCheckUnary("Operator expects numbers, array element is '{}'.", storedVal, TypeHelper::getNumberTypeMasks());
-
-    val = _tyhelp.CastToESLVal(decoupleSetOperation(storedVal, val, opTy, dbg));
     builder.CreateCall(safeGetFunc("hashmap_set"), {map, field, val});
-    return opTy == CFG::SetType::INC_POST || opTy == CFG::SetType::DEC_POST ? storedVal : val;
+    return isPostfix(expr->operationType) ? storedVal : val;
 }
 
 // Switch stmt stuff
 // For everything except strings
 llvm::ConstantInt* Compiler::createSwitchConstantInt(std::variant<double, bool, void*, string>& constant){
     switch(constant.index()){
-        case 0: return builder.getInt64(*reinterpret_cast<uInt64*>(&get<double>(constant)));
+        case 0: return builder.getInt64(std::bit_cast<uint64_t>(get<double>(constant)));
         case 1: return builder.getInt64(get<bool>(constant) ? val_true : val_false);
         case 2: return builder.getInt64(val_null);
-        default: errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
-
+        default: std::unreachable();
     }
-    __builtin_unreachable();
 }
 
 vector<llvm::BasicBlock*> Compiler::createNCaseBlocks(int n){
@@ -1415,32 +1255,28 @@ llvm::Value* Compiler::createSeqCmp(llvm::Value* compVal, vector<std::pair<std::
 }
 
 // Class helpers
-llvm::Function* Compiler::createStrToIdxFunc(std::shared_ptr<types::ClassType> classType, bool isMethod){
-    string fnName = classType->name + (isMethod ? ":methodChoose" : "fieldChoose");
-    auto& collection = isMethod ? classType->methods : classType->fields;
+llvm::Function* Compiler::createStrToIdxFunc(const string& fnName, const auto& members){
     llvm::FunctionType* fty = llvm::FunctionType::get(builder.getInt32Ty(), { _tyhelp.getESLValType() }, false);
     auto fn = llvm::Function::Create(fty, llvm::Function::PrivateLinkage, fnName, curModule.get());
 
     llvm::BasicBlock* BB = llvm::BasicBlock::Create(*ctx, "entry", fn);
     builder.SetInsertPoint(BB);
     llvm::Value* idx = builder.getInt32(-1);
-    for(auto& p : collection){
+    for(auto& p : members){
         auto toCmp = _ct.createESLString(p.first);
         auto cmp = builder.CreateICmpEQ(fn->getArg(0), toCmp);
-        idx = builder.CreateSelect(cmp, builder.getInt32(p.second.second), idx);
+        idx = builder.CreateSelect(cmp, builder.getInt32(p.second.slot), idx);
     }
     builder.CreateRet(idx);
-
-    // Set insertion point to the end of the enclosing function
-    builder.SetInsertPoint(&inProgressFuncs.top().fn->back());
     return fn;
 }
-void Compiler::codegenMethod(string classname, CFG::ClassMethod& method, llvm::Function* checked,
-                             llvm::Constant* subClassIdxStart, llvm::Constant* subClassIdxEnd){
-    llvm::Function* methodFn = _tyhelp.ty_to_fn(method.code->fnTy);
+void Compiler::codegenMethod(string classname, CFG::ClassMethod& method, llvm::Constant* subClassIdxStart,
+                             llvm::Constant* subClassIdxEnd){
+    llvm::Function* methodFn = _tyhelp.function(*method.code->fnTy);
+    llvm::Function* checked = _tyhelp.closure_entry(*method.code->fnTy);
     inProgressFuncs.emplace(methodFn);
     debugEmitter.addNewFunc(builder, methodFn, *method.code->fnTy, method.dbg.name);
-    llvm::BasicBlock* BB = llvm::BasicBlock::Create(*ctx, "entry", inProgressFuncs.top().fn);
+    llvm::BasicBlock* BB = llvm::BasicBlock::Create(*ctx, "entry", inProgressFuncs.top());
     builder.SetInsertPoint(BB);
     declareFuncArgs(method.code->args);
 
@@ -1464,7 +1300,7 @@ void Compiler::codegenMethod(string classname, CFG::ClassMethod& method, llvm::F
     debugEmitter.popScope(builder, method.dbg.keyword);
 
     // Set insertion point to the end of the enclosing method
-    builder.SetInsertPoint(&inProgressFuncs.top().fn->back());
+    builder.SetInsertPoint(&inProgressFuncs.top()->back());
 }
 
 // Multithreading
@@ -1495,7 +1331,7 @@ llvm::Function* Compiler::createThreadWrapper(llvm::FunctionType* funcType, int 
     llvm::verifyFunction(*fn);
 
     // Set insertion point to the end of the enclosing function
-    builder.SetInsertPoint(&inProgressFuncs.top().fn->back());
+    builder.SetInsertPoint(&inProgressFuncs.top()->back());
     return fn;
 }
 
@@ -1519,52 +1355,44 @@ llvm::Function* Compiler::safeGetFunc(const string& name){
     return _bridge.fn(name);
 }
 
-llvm::Value* Compiler::codegenVarRead(std::shared_ptr<CFG::VarDecl> varPtr){
+llvm::Value* Compiler::codegenVarRead(std::shared_ptr<CFG::VarDecl> varPtr, const types::type& ty){
     switch(varPtr->varType){
         case CFG::VarType::LOCAL: {
             return builder.CreateLoad(_tyhelp.getESLValType(), variables.at(varPtr->uuid), "load.local");
         }
         // A root: the collector reads and rewrites it and other threads store to it
         case CFG::VarType::GLOBAL:
-            return _bridge.call("gc_read_val", { variables.at(varPtr->uuid) }, "load.gvar");
+            return val_slot(_bridge, variables.at(varPtr->uuid), ty, "load.gvar").load();
         // Never stored to and never registered as a root, it only holds its constant closure
         case CFG::VarType::GLOBAL_FUNC:{
             return builder.CreateLoad(_tyhelp.getESLValType(), variables.at(varPtr->uuid), "load.gvar");
         }
     }
-    errHandler.reportUnrecoverableError("Unreachable code reached during compilation.");
-    __builtin_unreachable();
+    std::unreachable();
 }
 
-llvm::Value* Compiler::codegenVarStore(std::shared_ptr<CFG::VarDecl> varPtr, llvm::Value* toStore, bool nonRef){
+llvm::Value* Compiler::codegenVarStore(std::shared_ptr<CFG::VarDecl> varPtr, llvm::Value* toStore, const types::type& ty){
     if(varPtr->varType == CFG::VarType::GLOBAL)
-        store_val(_bridge, variables.at(varPtr->uuid), toStore, nonRef);
+        val_slot(_bridge, variables.at(varPtr->uuid), ty).store(toStore);
     else
         builder.CreateStore(toStore, variables.at(varPtr->uuid));
     return toStore;
 }
 
-void Compiler::generateNativeFuncs(fastMap<string, types::tyPtr>& natives){
-    auto addNativeFn = [&](string name, int argc, std::shared_ptr<types::FunctionType> type){
-        // Every function is declared in generateNativeFuncs, natives need to fix up the linkage
-        llvm::Function* func = declareFunction(type);
+void Compiler::generateNativeFuncs(fastMap<string, std::shared_ptr<types::FunctionType>>& natives){
+    auto addNativeFn = [&](const types::FunctionType& type){
+        // Functions are declared as private, natives need to fix up the linkage
+        llvm::Function* func = _tyhelp.function(type);
         func->setLinkage(llvm::Function::ExternalLinkage);
-        func->setName(name);
 
         auto typeErasedFn = llvm::ConstantExpr::getBitCast(func, builder.getPtrTy());
         // Create function constant
-        llvm::Constant* fnC = RtClosure::const_build(_bridge, argc, 0, typeErasedFn,
-                                                     _ct.createConstStr(name));
+        llvm::Constant* fnC = RtClosure::const_build(_bridge, type.params.size(), 0, typeErasedFn,
+                                                     _ct.createConstStr(type.name));
         // Creates a place in memory for the function and stores it there
         llvm::Constant* fnLoc = _ct.storeConstObj(fnC);
         return _ct.constObjToVal(fnLoc, RtClosure::tag);
     };
-    for(auto& [name, type] : natives){
-        if (type->type == types::TypeFlag::FUNCTION) {
-            auto fnTy = std::reinterpret_pointer_cast<types::FunctionType>(type);
-            nativeFunctions[name] = addNativeFn(name, fnTy->argCount, fnTy);
-        }
-
-    }
+    for(auto& [name, type] : natives) nativeFunctions[name] = addNativeFn(*type);
 }
 #pragma endregion
