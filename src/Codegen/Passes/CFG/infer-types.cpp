@@ -30,15 +30,15 @@ static bool join(state& into, const state& from) {
     return changed;
 }
 
-// Type of left + right, which only works for two numbers or two strings
-static type sum(const type& left, const type& right) {
-    return left.kinds() & right.kinds() & (NUMBER | STRING);
+// Type of `left op right`, which only works for two numbers, or for two strings if it's an addition
+static type operation_result(bool is_add, const type& left, const type& right) {
+    return left.kinds() & right.kinds() & (is_add ? NUMBER | STRING : kind_set(NUMBER));
 }
 
 // Type of a field or element after `old = value`, `old += value`, ...
 static type stored(SetType operation, const type& old, const type& value) {
     if (operation == SetType::SET) return value;
-    return operation == SetType::ADD_SET ? sum(old, value) : NUMBER;
+    return operation_result(operation == SetType::ADD_SET, old, value);
 }
 
 // Infers the types in one function, returns whether that changed a type that functions share
@@ -347,7 +347,7 @@ void function_walker::visitReturnStmt(ReturnStmt* stmt) {
 void function_walker::visitArithmeticExpr(ArithmeticExpr* expr) {
     expr->lhs->accept(this);
     expr->rhs->accept(this);
-    expr->exprType = expr->opType == ArithmeticOp::ADD ? sum(expr->lhs->exprType, expr->rhs->exprType) : NUMBER;
+    expr->exprType = operation_result(expr->opType == ArithmeticOp::ADD, expr->lhs->exprType, expr->rhs->exprType);
     for (auto side : { expr->lhs, expr->rhs }) narrow(_state, side, expr->exprType);
 }
 
@@ -363,13 +363,13 @@ void function_walker::visitComparisonExpr(ComparisonExpr* expr) {
 void function_walker::visitUnaryExpr(UnaryExpr* expr) {
     if (expr->opType == UnaryOp::NEG) return visit_logic(*expr);
     expr->rhs->accept(this);
-    expr->exprType = NUMBER;
+    expr->exprType = expr->rhs->exprType.intersection(NUMBER);
     if (expr->opType == UnaryOp::FNEG || expr->opType == UnaryOp::BIN_NEG) return narrow(_state, expr->rhs, NUMBER);
     // Increments store the new value
-    if (expr->rhs->type == NodeType::VAR_READ) return store(static_cast<VarRead&>(*expr->rhs).varPtr.get(), NUMBER);
+    if (expr->rhs->type == NodeType::VAR_READ) return store(static_cast<VarRead&>(*expr->rhs).varPtr.get(), expr->exprType);
     // The parser and module_builder reject everything that isn't a variable or a field, a[i]++ is a CollectionSet
     auto& field = static_cast<InstGet&>(*expr->rhs);
-    add_to_field(field.instance->exprType, field.field, NUMBER);
+    add_to_field(field.instance->exprType, field.field, expr->exprType);
 }
 
 void function_walker::visitLiteralExpr(LiteralExpr* expr) {
