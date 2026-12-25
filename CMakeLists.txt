@@ -104,6 +104,9 @@ add_executable(ESL
         src/Runtime/JIT/DebugInfoPlugin.cpp
         src/Codegen/Passes/AST/ast-verifier.cpp
         src/Codegen/Passes/CFG/infer-types.cpp
+        src/Codegen/Passes/CFG/outside-code.cpp
+        src/Codegen/Passes/CFG/type-errors.cpp
+        src/Codegen/Passes/CFG/unused-functions.cpp
         src/Codegen/Passes/CFG/definite-assignment.cpp
         src/Codegen/CompilerParts/ComptimeValues.cpp
         src/Codegen/CompilerParts/runtime-typecheck.cpp

@@ -8,13 +8,11 @@ class CFGPrinter : CFG::CFGVisitor{
     static string ty_to_str(const types::type& ty, bool show_elements = true) {
         using namespace types;
         if (ty.empty()) return "nothing";
-        constexpr const char* names[] = { "nil", "bool", "number", "string", "mutex", "array", "hashmap", "function", "instance" };
-        static_assert(std::size(names) == size_t(GENERIC_PARAM));
         string result;
-        for (int i = 0; i < std::size(names); i++) {
+        for (int i = 0; i < size_t(GENERIC_PARAM); i++) {
             auto kind = types::kind(i);
             if (!(ty.kinds() & kind)) continue;
-            result += (result.empty() ? "" : "|") + string(names[i]);
+            result += (result.empty() ? "" : "|") + to_string(kind);
             string details;
             auto add = [&](const string& detail) { details += (details.empty() ? "" : ", ") + detail; };
             if (kind == FUNCTION) for (auto func : functions(ty)) add(func->name);

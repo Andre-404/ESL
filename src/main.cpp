@@ -9,6 +9,8 @@
 #include "Codegen/Passes/AST/ast-verifier.h"
 #include "Codegen/Passes/TypedAST/build-modules.h"
 #include "Codegen/Passes/CFG/infer-types.h"
+#include "Codegen/Passes/CFG/type-errors.h"
+#include "Codegen/Passes/CFG/unused-functions.h"
 #include "Codegen/Passes/CFG/cfg-printer.h"
 
 #if defined(_WIN32) || defined(WIN32)
@@ -65,9 +67,15 @@ int main(int argc, char* argv[]) {
         handler.displayErrors();
         exit(64);
     }
-    handler.displayWarnings();
 
     auto modules = CFG::build_modules(ASTmodules, handler);
+    if(handler.hasErrors()){
+        handler.displayErrors();
+        exit(64);
+    }
+    CFG::report_unused_functions(modules, handler);
+    CFG::report_type_errors(ASTmodules, handler);
+    handler.displayWarnings();
     if(handler.hasErrors()){
         handler.displayErrors();
         exit(64);

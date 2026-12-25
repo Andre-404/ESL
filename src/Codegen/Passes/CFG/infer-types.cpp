@@ -178,8 +178,8 @@ void CFG::infer_types(const vector<typed_module_ptr>& modules) {
 #pragma region Variables
 
 type function_walker::read(const VarDecl* var) {
-    if (var->varType != VarType::LOCAL) return var->declType;
     if (!_state) return EMPTY;
+    if (var->varType != VarType::LOCAL) return var->declType;
     auto local = _state->find(var);
     return local == _state->end() ? EMPTY : local->second;
 }
@@ -228,8 +228,13 @@ function_walker::outcomes function_walker::visit_condition(TypedExpr& cond) {
         cond.exprType = BOOL;
         outcomes result { _state, _state };
         auto matching = instances_if(is.lhs->exprType, [&](auto& klass) { return klass.derives_from(*is.classType); });
+        auto others = is.lhs->exprType.difference(matching);
+        // An unknown instance can be of any class
+        if (is.lhs->exprType.has_unknown_site(INSTANCE)) others.unite(INSTANCE);
         narrow(result.if_true, is.lhs, matching);
-        narrow(result.if_false, is.lhs, is.lhs->exprType.difference(matching));
+        narrow(result.if_false, is.lhs, others);
+        // It's never one of that class, so the code for true never runs
+        if (matching.empty()) result.if_true.reset();
         return result;
     }
     if (cond.type == NodeType::COMPARISON) {
@@ -523,6 +528,13 @@ type function_walker::call_native(const FunctionType& native, const vector<type>
 
 type function_walker::call(const type& callee, const vector<type>& args) {
     type result;
+    if (callee.has_unknown_site(FUNCTION)) {
+        // An unknown function can return anything, and store anything in the arrays and hashmaps it gets
+        result = ANY;
+        for (auto& arg : args)
+            for (auto site : collections(arg))
+                add_shared(site->elements, ANY);
+    }
     for (auto func : functions(callee)) result.unite(call(*func, args));
     return result;
 }
@@ -536,7 +548,8 @@ void function_walker::visitCallExpr(CallExpr* expr) {
 void function_walker::visitInvokeExpr(InvokeExpr* expr) {
     expr->inst->accept(this);
     auto args = visit_args(expr->args);
-    expr->exprType = EMPTY;
+    // The members of unknown instances are unknown too
+    expr->exprType = expr->inst->exprType.has_unknown_site(INSTANCE) ? call(ANY, args) : EMPTY;
     for (auto klass : classes(expr->inst->exprType)) {
         auto self = instances_if(expr->inst->exprType, [&](auto& other) { return &other == klass; });
         auto method = klass->methods.find(expr->field);

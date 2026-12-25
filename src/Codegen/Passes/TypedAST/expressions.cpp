@@ -193,9 +193,6 @@ void module_builder::visit(call_expr& expr) {
             InvokeExprDebugInfo(method->dbgInfo.accessor, method->dbgInfo.field, expr.paren1, expr.paren2));
         return;
     }
-    // Types aren't inferred yet, so this only finds functions called by name. Other calls are checked at runtime
-    for (auto func : types::functions(callee->exprType)) if (func->params.size() != args.size()) _errors.reportError(
-        fmt::format("Function expects {} parameters, got {} arguments.", func->params.size(), args.size()), expr.paren1);
     _result = make_shared<CallExpr>(callee, args, CallExprDebugInfo(expr.paren1, expr.paren2));
 }
 

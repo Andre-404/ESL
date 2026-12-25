@@ -7,7 +7,7 @@
 #include <utility>
 
 namespace types {
-    // A new kind goes anywhere before GENERIC_PARAM, and needs a name in cfg-printer.h and a tag in checked-compiler.cpp
+    // A new kind goes anywhere before GENERIC_PARAM, and needs a name in to_string and a tag in checked-compiler.cpp
     enum class kind {
         NIL, BOOL, NUMBER, STRING, MUTEX, ARRAY, HASHMAP, FUNCTION, INSTANCE,
         // The T in array<T>, only in the signatures of natives. Expressions never have it, each call deduces what T is
@@ -35,6 +35,16 @@ namespace types {
     constexpr kind_set ANY(kind_set(GENERIC_PARAM).bits - 1);
     // Type of something that never has a value
     constexpr kind_set EMPTY;
+    // E.g. number|string
+    inline string to_string(kind_set kinds) {
+        if (kinds == ANY) return "anything";
+        constexpr const char* names[] = { "null", "bool", "number", "string", "mutex", "array", "hashmap", "function", "instance" };
+        static_assert(std::size(names) == size_t(GENERIC_PARAM));
+        string result;
+        for (int i = 0; i < std::size(names); i++)
+            if (kinds & kind(i)) result += (result.empty() ? "" : "|") + string(names[i]);
+        return result;
+    }
 
     // Represents a location in the program where memory is allocated for some value
     // The type of that value is value_kind, we then have a specialized struct for each type
@@ -48,7 +58,7 @@ namespace types {
     // Empty if it never has one, e.g. a parameter of a function that's never called
     class type {
         // Kinds with all of their values: nil, bools, numbers, strings and mutexes
-        // Expressions never have other kinds here, but ARRAY would mean every array in the program
+        // Other kinds are unknown values from outside of the program, e.g. ANY. Everything that comes out of those is ANY too
         kind_set _simple;
         // Arrays, hashmaps, functions and instances that are made at these sites
         ankerl::unordered_dense::set<alloc_site*> _sites;
@@ -71,6 +81,9 @@ namespace types {
         bool subset_of(kind_set kinds) const { return !(this->kinds() & ~kinds); }
         // True if kinds() and kinds have at least one kind in common
         bool intersects(kind_set kinds) const { return bool(this->kinds() & kinds); }
+        // If it returns true it means that this type can be any possible
+        // function/instance/array/hashmap
+        bool has_unknown_site(kind_set kinds) const { return bool(_simple & kinds); }
         kind_set simple() const { return _simple; }
         const auto& sites() const { return _sites; }
 
@@ -145,6 +158,7 @@ namespace types {
         };
         // Key of a member in fields and methods, private ones start with "priv."
         static string member_key(const string& name, bool is_public) { return is_public ? name : "priv." + name; }
+        static bool is_public(const string& key) { return !key.starts_with("priv."); }
         // A subclass has its own copy of the inherited fields
         // If `a` can be an A or a B, which inherits from A, `a.x = 1` adds number to the x of both classes
         std::unordered_map<string, field> fields;
@@ -186,10 +200,10 @@ namespace types {
     }
     inline auto functions(const type& ty) { return sites_as<FunctionType>(ty, FUNCTION); }
     inline auto instances(const type& ty) { return sites_as<instance_site>(ty, INSTANCE); }
-    // The instances in a type whose class passes the test
+    // The instances in a type whose class passes the test, unknown ones always do
     template<class Test>
     type instances_if(const type& ty, Test test) {
-        type result;
+        type result = ty.has_unknown_site(INSTANCE) ? INSTANCE : EMPTY;
         for (auto site : instances(ty)) if (test(*site->klass)) result.unite(*site);
         return result;
     }
@@ -201,12 +215,15 @@ namespace types {
             if (auto klass = site->klass.get(); !std::ranges::contains(result, klass)) result.push_back(klass);
         return result;
     }
+    // Null if it can be more than one function, or an unknown one
     inline FunctionType* single_function(const type& ty) {
+        if (ty.has_unknown_site(FUNCTION)) return nullptr;
         auto all = functions(ty);
         return std::ranges::distance(all) == 1 ? all.front() : nullptr;
     }
 
     inline type element_type(const type& collection) {
+        if (collection.has_unknown_site(ARRAY | HASHMAP)) return ANY;
         type result;
         for (auto site : collections(collection)) result.unite(site->elements);
         // Reading a missing key returns nil
@@ -215,6 +232,7 @@ namespace types {
     }
 
     inline type member_type(const type& instance, const string& name) {
+        if (instance.has_unknown_site(INSTANCE)) return ANY;
         type result;
         for (auto klass : classes(instance)) {
             if (auto field = klass->fields.find(name); field != klass->fields.end()) result.unite(field->second.values);
