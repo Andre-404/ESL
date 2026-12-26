@@ -101,7 +101,9 @@ namespace types {
             auto simple = _simple;
             auto count = _sites.size();
             _simple = _simple | other._simple;
-            _sites.insert(other._sites.begin(), other._sites.end());
+            // Copying the whole set is faster than adding its sites one by one
+            if (_sites.empty() && !other._sites.empty()) _sites = other._sites;
+            else _sites.insert(other._sites.begin(), other._sites.end());
             return simple != _simple || count != _sites.size();
         }
         // Values that are in both types, intersection(ARRAY) are all arrays in this type

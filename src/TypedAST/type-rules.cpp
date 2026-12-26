@@ -17,10 +17,11 @@ namespace {
 // The values of operand i that fit the rule
 static type fitting_values(const rule& rule, std::span<const type> operand_types, size_t i) {
     auto& generic = rule.operands[i];
-    auto values = operand_types[i].intersection(generic->allowed).difference(generic->except);
+    auto values = operand_types[i].intersection(generic->allowed);
+    if (!generic->except.empty()) values = values.difference(generic->except);
     // Two operands of type T have to be of the same kind
     for (size_t j = 0; j < operand_types.size(); j++)
-        if (rule.operands[j] == generic) values = values.intersection(operand_types[j].kinds());
+        if (j != i && rule.operands[j] == generic) values = values.intersection(operand_types[j].kinds());
     if (!generic->in && !generic->out) return values;
     for (auto klass : classes(values)) {
         // `in` needs a field, `out` also takes a method
@@ -44,11 +45,12 @@ static type read_and_store(const type& operand_type, const string& member, const
         if (auto field = klass->fields.find(member); field != klass->fields.end()) use(field->second.values);
         if (auto method = klass->methods.find(member); method != klass->methods.end()) read.unite(*method->second.func);
     }
-    // Only does something for functions
-    vector<type> call { operand_type, stored };
-    auto [returned, grew] = apply(table::call, call, ANY, writer.enabled);
-    writer.grew |= grew;
-    read.unite(returned);
+    if (operand_type.intersects(FUNCTION)) {
+        vector<type> call { operand_type, stored };
+        auto [returned, grew] = apply(table::call, call, ANY, writer.enabled);
+        writer.grew |= grew;
+        read.unite(returned);
+    }
     return read;
 }
 
