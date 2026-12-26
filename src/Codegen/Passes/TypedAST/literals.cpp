@@ -31,7 +31,7 @@ string CFG::string_value(const Token& token) {
     return value;
 }
 
-std::variant<double, bool, void*, string> CFG::literal_value(const Token& token) {
+literal CFG::literal_value(const Token& token) {
     switch (token.type) {
         case STRING: return string_value(token);
         case NUMBER: return std::stod(token.getLexeme());

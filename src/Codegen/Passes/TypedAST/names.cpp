@@ -2,6 +2,7 @@
 #include "literals.h"
 #include "../../../ErrorHandling/errorHandler.h"
 #include "../../../Includes/fmt/format.h"
+#include "../../../TypedAST/type-rules.h"
 
 using namespace AST;
 using namespace CFG;
@@ -72,8 +73,8 @@ exprPtr module_builder::read_var(const qualified_name& name) {
     if (auto var = find_global(name)) return make_shared<VarRead>(var, dbg);
 
     string str = ident.getLexeme();
-    auto native = native_functions().find(str);
-    if (native != native_functions().end()) return make_shared<VarReadNative>(str, *native->second, dbg);
+    auto native = types::native_functions().find(str);
+    if (native != types::native_functions().end()) return make_shared<VarReadNative>(str, *native->second, dbg);
     _errors.reportError(fmt::format("'{}' doesn't match any declared variable name or native function name.", str), ident);
     return nil_literal();
 }

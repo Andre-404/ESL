@@ -84,11 +84,15 @@ add_executable(ESL
         src/Runtime/LLVMHelperExports.h
         src/TypedAST/types.h
         src/TypedAST/typed-ast-defs.h
+        src/TypedAST/type-rules.h
+        src/TypedAST/type-rules.cpp
+        src/TypedAST/type-table.cpp
+        src/TypedAST/operations.h
+        src/TypedAST/operations.cpp
         src/Codegen/Passes/TypedAST/build-modules.cpp
         src/Codegen/Passes/TypedAST/module-builder.cpp
         src/Codegen/Passes/TypedAST/classes.cpp
         src/Codegen/Passes/TypedAST/names.cpp
-        src/Codegen/Passes/TypedAST/natives.cpp
         src/Codegen/Passes/TypedAST/expressions.cpp
         src/Codegen/Passes/TypedAST/literals.cpp
         src/Codegen/Passes/TypedAST/statements.cpp

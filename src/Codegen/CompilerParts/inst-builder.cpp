@@ -1,6 +1,7 @@
 #include "inst-builder.h"
 #include "IRUtils.h"
 #include "../../Runtime/value.h"
+#include "../../TypedAST/type-rules.h"
 
 
 // create_inst memcpys this over the fresh instance's field array, so every field starts nulled and

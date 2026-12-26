@@ -23,6 +23,7 @@ static void number_classes(const vector<typed_module_ptr>& modules) {
         if (decl->type != NodeType::CLASS_DECL) continue;
         auto klass = static_cast<ClassDecl&>(*decl).classType.get();
         subclasses[klass->parent.get()].push_back(klass);
+        for (auto base = klass; base; base = base->parent.get()) base->instances.unite(*klass);
     }
     number_subclasses(nullptr, subclasses, 0);
 }

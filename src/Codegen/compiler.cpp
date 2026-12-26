@@ -2,6 +2,7 @@
 #include "CompilerParts/Optimizer.h"
 #include "../Includes/fmt/core.h"
 #include "../Runtime/value.h"
+#include "../TypedAST/type-rules.h"
 
 #include "llvm/TargetParser/Host.h"
 #include "llvm/IR/Verifier.h"
@@ -197,12 +198,10 @@ llvm::Value* Compiler::visitInstanceofExpr(CFG::InstanceofExpr* expr){
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.op);
 
     auto& target = *expr->classType;
-    auto& ty = expr->lhs->exprType;
     llvm::Value* res = nullptr;
-    auto derived = [&](auto klass) { return klass->derives_from(target); };
-    if(std::ranges::none_of(types::classes(ty), derived)) res = builder.getFalse();
-    else if(ty.subset_of(types::INSTANCE) && std::ranges::all_of(types::classes(ty), derived)) res = builder.getTrue();
-    if(!res) res = builder.CreateCall(safeGetFunc("is_inst_of_class"),
+    if(expr->exprType.subset_of(types::FALSE)) res = builder.getFalse();
+    else if(expr->exprType.subset_of(types::TRUE)) res = builder.getTrue();
+    else res = builder.CreateCall(safeGetFunc("is_inst_of_class"),
         { inst, builder.getInt32(target.first), builder.getInt32(target.last) });
     // The helper answers with an i1; everything downstream expects an ESL Value
     return builder.CreateCall(safeGetFunc("encode_bool"), res);
@@ -461,13 +460,13 @@ llvm::Value* Compiler::visitInvokeExpr(CFG::InvokeExpr* expr) {
 
 llvm::Value* Compiler::visitNewExpr(CFG::NewExpr* expr) {
     debugEmitter.emitNewLocation(builder, expr->dbgInfo.keyword);
-    Class& klass = classes[expr->site.klass->name];
+    Class& klass = classes[expr->klass->name];
     // The runtime sizes the instance from the class' field count and memcpys the already nulled
     // field template in, so instantiation doesn't have to write each field.
     llvm::Value* raw = builder.CreateCall(safeGetFunc("create_inst"),
                                           {klass.classPtr, klass.fieldTemplatePtr}, "inst");
     llvm::Value* inst = RtInst::from_raw(_bridge, raw).to_val();
-    auto constructor = expr->site.klass->constructor();
+    auto constructor = expr->klass->constructor();
     if(!constructor) return inst;
 
     std::vector<llvm::Value*> args = { _tyhelp.method_closure(*constructor), inst };

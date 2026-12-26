@@ -1,6 +1,7 @@
 #include "infer-types.h"
 #include "definite-assignment.h"
-#include <cassert>
+#include "../../../TypedAST/operations.h"
+#include "../../../TypedAST/typed-ast-walker.h"
 #include <optional>
 #include <ranges>
 #include <utility>
@@ -8,567 +9,336 @@
 using namespace CFG;
 using namespace types;
 
-// Types of the locals at one point in a function
 using local_types = unordered_map<const VarDecl*, type>;
-// Empty if that point is unreachable, e.g. after a return
-using state = std::optional<local_types>;
-// Maps generic parameters to concrete types
-// The signature of arr_push is (array<in T>, T) -> array
-// In arr_push(nums, 5), `array` is nums and T is number
-using generics = unordered_map<const alloc_site*, type>;
+// Types of the locals at one point in the code, UNREACHABLE if no path gets there, e.g. after a return
+using locals_state = std::optional<local_types>;
+static constexpr auto UNREACHABLE = std::nullopt;
 
-// Merges the state of another path into `into`, returns whether that changed it
-static bool join(state& into, const state& from) {
-    if (!from) return false;
-    if (!into) {
-        into = from;
+struct condition_locals { locals_state if_true, if_false; };
+
+static bool join(locals_state& into, const locals_state& other_path) {
+    if (other_path == UNREACHABLE) return false;
+    if (into == UNREACHABLE) {
+        into = other_path;
         return true;
     }
     // Locals declared on only one of the paths are out of scope
-    bool changed = std::erase_if(*into, [&](auto& local) { return !from->contains(local.first); });
-    for (auto& [var, type] : *into) changed |= type.unite(from->at(var));
+    bool changed = std::erase_if(*into, [&](auto& local) { return !other_path->contains(local.first); });
+    for (auto& [var, type] : *into) changed |= type.unite(other_path->at(var));
     return changed;
 }
 
-// Type of `left op right`, which only works for two numbers, or for two strings if it's an addition
-static type operation_result(bool is_add, const type& left, const type& right) {
-    return left.kinds() & right.kinds() & (is_add ? NUMBER | STRING : kind_set(NUMBER));
+// Returns null if expr isn't && or ||
+static ComparisonExpr* as_logic(TypedExpr& expr) {
+    if (expr.type != NodeType::COMPARISON) return nullptr;
+    auto& comparison = static_cast<ComparisonExpr&>(expr);
+    return comparison.opType == ComparisonOp::AND || comparison.opType == ComparisonOp::OR ? &comparison : nullptr;
 }
 
-// Type of a field or element after `old = value`, `old += value`, ...
-static type stored(SetType operation, const type& old, const type& value) {
-    if (operation == SetType::SET) return value;
-    return operation_result(operation == SetType::ADD_SET, old, value);
+// Returns null if expr isn't !x
+static exprPtr negated(TypedExpr& expr) {
+    if (expr.type != NodeType::UNARY) return nullptr;
+    auto& unary = static_cast<UnaryExpr&>(expr);
+    return unary.opType == UnaryOp::NEG ? unary.rhs : nullptr;
 }
-
-// Infers the types in one function, returns whether that changed a type that functions share
-// klass is null if it's not a method, start has the variables that a closure captured
-static bool infer_function(Function& func, const ClassType* klass = nullptr, local_types start = {});
 
 namespace {
-    // Infers the types in one function by visiting its code in execution order
-    class function_walker : CFGVisitor {
-        struct outcomes { state if_true, if_false; };
+    // Walks one function, or the top-level code of a module. Functions inside of that get their own walker
+    class function_walker : typed_ast_walker {
+        // At the point that the walker is at
+        locals_state _locals;
+        // Joined from all break, continue and advance statements in the innermost loop or switch
+        locals_state _at_break, _at_continue, _at_advance;
+        // Everything that the function returns
+        type _return_type;
+        // Whether a parameter, result, field, element or global got new values
+        bool _shared_type_grew = false;
+        // Nothing is narrowed after the current statement has assigned a local
+        // In `x - (x = 1)` the - uses the old x, so it says nothing about the new one
+        bool _statement_assigned_local = false;
 
-        // Whether a type shared between functions changed
-        bool _changed = false;
-        // Type of everything that the function returns
-        type _result;
-        state _state;
-        // Merged states at the break, continue and advance statements of the innermost loop or switch
-        state _breaks, _continues, _advances;
-        // Whether the current statement has assigned a local, nothing is narrowed after that
-        // In `x - (x = 1)` the - checks the old x
-        bool _assigned = false;
+        // klass is null if func isn't a method
+        void infer_function(Function& func, const ClassType* klass = nullptr, local_types captured = {});
 
-        // Shared types: globals, fields, elements, parameters and results
-        void add_shared(type& shared, const type& values) { if (_state) _changed |= shared.unite(values); }
-        void add_to_field(const type& instance, const string& name, const type& values);
-        type read(const VarDecl* var);
-        void store(VarDecl* var, const type& value);
+        type type_of(const VarDecl* var);
+        // Replaces the type of a local, adds to the type of a global
+        void assign(VarDecl* var, const type& value);
 
-        // Narrows the type of a local after a check, or after a use that fails for all other values
-        // Does nothing for other expressions, fields and globals can change at any time due to multithreading
-        // `possible` has every value that expr can still have
-        void narrow(state& at, const exprPtr& expr, const type& possible);
-        // For array[number] and hashmap[string], returns the narrowed type of the collection
-        type narrow_index(const exprPtr& collection, const exprPtr& index);
-        void narrow_member(const exprPtr& instance, const string& name);
+        // If expr is a local, removes all values from its type that aren't possible
+        // Fields and globals aren't narrowed, another thread can change them at any time
+        void narrow(locals_state& locals, const TypedExpr& expr, const type& possible);
+        // Narrows the locals among the operands of op to the operand types that apply left
+        void narrow_operands(locals_state& locals, const operation& op, const vector<type>& operand_types);
+        // The locals for the code that runs if cond has one of the expected values, UNREACHABLE if it can't have one
+        // E.g. for `x == null` and TRUE, x is null
+        locals_state assume(locals_state locals, TypedExpr& cond, const type& expected);
+        condition_locals walk_condition(const exprPtr& cond);
+        // Walks && or ||
+        condition_locals walk_logic(ComparisonExpr& logic);
+        // Walks cond, then each branch with the locals for it. The code after that can be reached from both
+        void walk_branches(const exprPtr& cond, const auto& then_branch, const auto& else_branch);
 
-        outcomes visit_condition(TypedExpr& cond);
-        void visit_logic(TypedExpr& cond);
-        vector<type> visit_args(const vector<exprPtr>& args);
-
-        // Adds args to the types of the parameters, returns the type of the result
-        type call(FunctionType& func, const vector<type>& args);
-        type call(const type& callee, const vector<type>& args);
-        // Same for a native which uses generic types, T is deduced for each call
-        type call_native(const FunctionType& native, const vector<type>& args);
-        // Matches a parameter of a native with its argument, returns whether that changed `deduced`
-        // For array<in T> T is stored in the arrays that were passed, for array<out T> their elements are added to T
-        bool match(const type& param, const type& arg, generics& deduced);
-
-        void visitVarDecl(VarDecl* decl) override { store(decl, NIL); }
-        void visitVarRead(VarRead* expr) override { expr->exprType = read(expr->varPtr.get()); }
+        void visitVarDecl(VarDecl* decl) override { assign(decl, NIL); }
+        void visitVarRead(VarRead* expr) override { expr->exprType = type_of(expr->varPtr.get()); }
         void visitVarStore(VarStore* expr) override;
-        // The type is set when the node is built
-        void visitVarReadNative(VarReadNative*) override {}
-        void visitArithmeticExpr(ArithmeticExpr* expr) override;
         void visitComparisonExpr(ComparisonExpr* expr) override;
-        void visitInstanceofExpr(InstanceofExpr* expr) override { visit_logic(*expr); }
-        void visitUnaryExpr(UnaryExpr* expr) override;
-        void visitLiteralExpr(LiteralExpr* expr) override;
-        void visitHashmapExpr(HashmapExpr* expr) override;
-        void visitArrayExpr(ArrayExpr* expr) override;
-        void visitCollectionGet(CollectionGet* expr) override;
-        void visitCollectionSet(CollectionSet* expr) override;
         void visitConditionalExpr(ConditionalExpr* expr) override;
-        void visitCallExpr(CallExpr* expr) override;
-        void visitInvokeExpr(InvokeExpr* expr) override;
-        void visitNewExpr(NewExpr* expr) override;
         void visitCreateClosureExpr(CreateClosureExpr* expr) override;
-        void visitInstGet(InstGet* expr) override;
-        void visitInstSet(InstSet* expr) override;
 
-        void visitExprStmt(ExprStmt* stmt) override { stmt->expr->accept(this); }
-        void visitSpawnStmt(SpawnStmt* stmt) override { stmt->call->accept(this); }
         void visitReturnStmt(ReturnStmt* stmt) override;
         void visitUncondJump(UncondJump* stmt) override;
         void visitIfStmt(IfStmt* stmt) override;
         void visitWhileStmt(WhileStmt* stmt) override;
         void visitSwitchStmt(SwitchStmt* stmt) override;
-        void visitScopeBlock(ScopeEdge*) override {}
-        // Never inside of a function, infer_module goes through them
-        void visitFuncDecl(FuncDecl*) override {}
-        void visitClassDecl(ClassDecl*) override {}
-    public:
-        explicit function_walker(local_types start) : _state(std::move(start)) {}
+        void visitFuncDecl(FuncDecl* decl) override { infer_function(*decl->fn); }
+        void visitClassDecl(ClassDecl* decl) override {
+            for (auto& [method, slot] : decl->methods | std::views::values) infer_function(*method.code, decl->classType.get());
+        }
 
-        void walk(const Block& block);
-        bool changed() const { return _changed; }
-        const type& result() const { return _result; }
+        void walk(const Block& block) override;
+        // Walks the operands of an expression, then infers its type
+        void walk(const exprPtr& expr) override;
+    public:
+        explicit function_walker(local_types locals = {}) : _locals(std::move(locals)) {}
+
+        using typed_ast_walker::walk;
+        bool shared_type_grew() const { return _shared_type_grew; }
     };
 }
 
 void function_walker::walk(const Block& block) {
     for (auto& stmt : block.stmts) {
-        _assigned = false;
+        _statement_assigned_local = false;
         stmt->accept(this);
     }
 }
 
-static bool infer_function(Function& func, const ClassType* klass, local_types start) {
-    auto& type = *func.fnTy;
-    for (size_t i = 0; i < func.args.size(); i++) start[func.args[i].get()] = type.params[i];
-    // Calling a method with a `this` of another class is a runtime error
-    if (klass) {
-        auto& self = start[func.args[0].get()];
-        self = instances_if(self, [&](auto& other) { return other.derives_from(*klass); });
+void function_walker::walk(const exprPtr& expr) {
+    if (!expr) return;
+    expr->accept(this);
+    for (auto& op : operations(*expr)) {
+        auto operand_types = op.operand_types();
+        // Code that can't be reached doesn't modify global state
+        auto [result, modified] = apply(op.rules, operand_types, ANY, _locals != UNREACHABLE);
+        _shared_type_grew |= modified;
+        // apply only leaves the values that the operation works for, so the locals among the operands are narrowed to those
+        // E.g. for `a.x += b`: reading a.x narrows a to instances that have x. If x is a number, the + narrows b to a number
+        narrow_operands(_locals, op, operand_types);
+        expr->exprType = std::move(result);
     }
-    function_walker walker(std::move(start));
-    walker.walk(func.block);
-    bool result_changed = type.result.unite(walker.result());
-    return walker.changed() || result_changed;
 }
 
-static bool infer_module(const typed_module& module) {
-    bool changed = false;
-    for (auto& decl : module.declarations) {
-        if (decl->type == NodeType::FUNC_DECL) changed |= infer_function(*static_cast<FuncDecl&>(*decl).fn);
-        else {
-            auto& klass = static_cast<ClassDecl&>(*decl);
-            for (auto& [method, slot] : klass.methods | std::views::values)
-                changed |= infer_function(*method.code, klass.classType.get());
-        }
+void function_walker::infer_function(Function& func, const ClassType* klass, local_types captured) {
+    auto& signature = *func.fnTy;
+    auto locals = std::move(captured);
+    for (size_t i = 0; i < func.args.size(); i++)
+        locals[func.args[i].get()] = signature.params[i];
+    // A method can be called with any `this`, but it's a runtime error if that isn't an instance of its class
+    if (klass) {
+        auto& self = locals[func.args[0].get()];
+        self = self.intersection(klass->instances);
     }
-    changed |= infer_function(*module.init);
-    return changed;
+    function_walker walker(std::move(locals));
+    walker.walk(func.block);
+    _shared_type_grew |= walker._shared_type_grew;
+    _shared_type_grew |= signature.result.unite(walker._return_type);
 }
 
 void CFG::infer_types(const vector<typed_module_ptr>& modules) {
     add_nil_to_unassigned_fields(modules);
-    // A function can change types that others already used, so repeat until none of them change
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (auto& module : modules) changed |= infer_module(*module);
+    // Functions that were already walked can use a shared type that grew later, so all of them are walked again
+    bool shared_type_grew = true;
+    while (shared_type_grew) {
+        shared_type_grew = false;
+        for (auto& module : modules) {
+            function_walker walker;
+            walker.walk(*module);
+            shared_type_grew |= walker.shared_type_grew();
+        }
     }
 }
 
 #pragma region Variables
 
-type function_walker::read(const VarDecl* var) {
-    if (!_state) return EMPTY;
+type function_walker::type_of(const VarDecl* var) {
+    if (_locals == UNREACHABLE) return EMPTY;
     if (var->varType != VarType::LOCAL) return var->declType;
-    auto local = _state->find(var);
-    return local == _state->end() ? EMPTY : local->second;
+    auto local = _locals->find(var);
+    return local == _locals->end() ? EMPTY : local->second;
 }
 
-void function_walker::store(VarDecl* var, const type& value) {
-    if (var->varType != VarType::LOCAL) return add_shared(var->declType, value);
-    if (_state) (*_state)[var] = value;
-    _assigned = true;
+void function_walker::assign(VarDecl* var, const type& value) {
+    if (_locals == UNREACHABLE) return;
+    if (var->varType != VarType::LOCAL) _shared_type_grew |= var->declType.unite(value);
+    else {
+        (*_locals)[var] = value;
+        _statement_assigned_local = true;
+    }
 }
 
-void function_walker::narrow(state& at, const exprPtr& expr, const type& possible) {
-    if (expr->type != NodeType::VAR_READ || !at || _assigned) return;
-    auto var = static_cast<VarRead&>(*expr).varPtr.get();
-    if (auto local = at->find(var); local != at->end())
+void function_walker::narrow(locals_state& locals, const TypedExpr& expr, const type& possible) {
+    if (expr.type != NodeType::VAR_READ || locals == UNREACHABLE || _statement_assigned_local) return;
+    auto var = static_cast<const VarRead&>(expr).varPtr.get();
+    if (auto local = locals->find(var); local != locals->end())
         local->second = local->second.intersection(possible);
 }
 
+void function_walker::narrow_operands(locals_state& locals, const operation& op, const vector<type>& operand_types) {
+    for (auto [operand, possible] : std::views::zip(op.operands, operand_types))
+        narrow(locals, *operand, possible);
+}
+
 void function_walker::visitVarStore(VarStore* expr) {
-    expr->toStore->accept(this);
+    walk(expr->toStore);
     expr->exprType = expr->toStore->exprType;
-    store(expr->varPtr.get(), expr->exprType);
+    assign(expr->varPtr.get(), expr->exprType);
 }
 
 void function_walker::visitCreateClosureExpr(CreateClosureExpr* expr) {
-    // Captured variables are copied, later stores don't change them
+    // A closure copies the variables it captures, so later assignments don't change them
     local_types captured;
-    for (auto& [outer, inner] : expr->fn->freevars) captured[inner.get()] = read(outer.get());
-    _changed |= infer_function(*expr->fn, nullptr, std::move(captured));
+    for (auto& [outer, inner] : expr->fn->freevars)
+        captured[inner.get()] = type_of(outer.get());
+    infer_function(*expr->fn, nullptr, std::move(captured));
 }
 
 #pragma endregion
 
 #pragma region Conditions and jumps
 
-function_walker::outcomes function_walker::visit_condition(TypedExpr& cond) {
-    if (cond.type == NodeType::UNARY && static_cast<UnaryExpr&>(cond).opType == UnaryOp::NEG) {
-        auto& operand = static_cast<UnaryExpr&>(cond).rhs;
-        auto [if_true, if_false] = visit_condition(*operand);
-        cond.exprType = BOOL;
-        for (auto at : { &if_true, &if_false }) narrow(*at, operand, BOOL);
-        return { std::move(if_false), std::move(if_true) };
+locals_state function_walker::assume(locals_state locals, TypedExpr& cond, const type& expected) {
+    auto possible = cond.exprType.intersection(expected);
+    if (possible.empty()) return UNREACHABLE;
+    // E.g. `if (x)`
+    narrow(locals, cond, possible);
+    // E.g. `if (x == null)`: infers == again, but only with the rules that can give an expected value
+    if (auto all_operations = operations(cond); !all_operations.empty()) {
+        auto& last = all_operations.back();
+        auto operand_types = last.operand_types();
+        apply(last.rules, operand_types, possible.kinds());
+        narrow_operands(locals, last, operand_types);
     }
-    if (cond.type == NodeType::INSTANCEOF) {
-        auto& is = static_cast<InstanceofExpr&>(cond);
-        is.lhs->accept(this);
-        cond.exprType = BOOL;
-        outcomes result { _state, _state };
-        auto matching = instances_if(is.lhs->exprType, [&](auto& klass) { return klass.derives_from(*is.classType); });
-        auto others = is.lhs->exprType.difference(matching);
-        // An unknown instance can be of any class
-        if (is.lhs->exprType.has_unknown_site(INSTANCE)) others.unite(INSTANCE);
-        narrow(result.if_true, is.lhs, matching);
-        narrow(result.if_false, is.lhs, others);
-        // It's never one of that class, so the code for true never runs
-        if (matching.empty()) result.if_true.reset();
-        return result;
-    }
-    if (cond.type == NodeType::COMPARISON) {
-        auto& comparison = static_cast<ComparisonExpr&>(cond);
-        bool is_and = comparison.opType == ComparisonOp::AND, is_equal = comparison.opType == ComparisonOp::EQUAL;
-        if (is_and || comparison.opType == ComparisonOp::OR) {
-            auto lhs = visit_condition(*comparison.lhs);
-            // The right side only runs if the left one is true for &&, or false for ||
-            _state = std::move(is_and ? lhs.if_true : lhs.if_false);
-            auto result = visit_condition(*comparison.rhs);
-            join(is_and ? result.if_false : result.if_true, is_and ? lhs.if_false : lhs.if_true);
-            cond.exprType = BOOL;
-            return result;
-        }
-        if (is_equal || comparison.opType == ComparisonOp::NOT_EQUAL) {
-            cond.accept(this);
-            outcomes result { _state, _state };
-            auto compare = [&](const exprPtr& value, const exprPtr& other) {
-                if (!other->exprType.subset_of(NIL)) return;
-                narrow(is_equal ? result.if_true : result.if_false, value, NIL);
-                narrow(is_equal ? result.if_false : result.if_true, value, value->exprType.difference(NIL));
-            };
-            compare(comparison.lhs, comparison.rhs);
-            compare(comparison.rhs, comparison.lhs);
-            return result;
-        }
-    }
-    cond.accept(this);
-    return { _state, _state };
+    return locals;
 }
 
-void function_walker::visit_logic(TypedExpr& cond) {
-    auto [if_true, if_false] = visit_condition(cond);
-    _state = std::move(if_true);
-    join(_state, if_false);
+condition_locals function_walker::walk_condition(const exprPtr& cond) {
+    // If there is no condition expression where one is expected its converted to "true"
+    if (!cond) return { _locals, UNREACHABLE };
+    if (auto logic = as_logic(*cond)) return walk_logic(*logic);
+    // ! is true where its operand is false
+    if (auto operand = negated(*cond)) {
+        auto [if_true, if_false] = walk_condition(operand);
+        vector<type> operand_types { operand->exprType };
+        cond->exprType = apply(table::logical_not, operand_types).first;
+        // Also removes the values that ! doesn't work for
+        return { assume(std::move(if_false), *cond, TRUTHY), assume(std::move(if_true), *cond, FALSY) };
+    }
+    walk(cond);
+    return { assume(_locals, *cond, TRUTHY), assume(_locals, *cond, FALSY) };
+}
+
+condition_locals function_walker::walk_logic(ComparisonExpr& logic) {
+    bool is_and = logic.opType == ComparisonOp::AND;
+    auto lhs = walk_condition(logic.lhs);
+    // The right side of && only runs if the left one is true, for || only if it's false
+    _locals = is_and ? lhs.if_true : lhs.if_false;
+    auto result = walk_condition(logic.rhs);
+    // `a && b` is also false if a is false, `a || b` is also true if a is true
+    if (is_and) join(result.if_false, lhs.if_false);
+    else join(result.if_true, lhs.if_true);
+    logic.exprType = BOOL;
+    return result;
+}
+
+void function_walker::walk_branches(const exprPtr& cond, const auto& then_branch, const auto& else_branch) {
+    auto [if_true, if_false] = walk_condition(cond);
+    _locals = std::move(if_true);
+    walk(then_branch);
+    auto after_then = std::exchange(_locals, std::move(if_false));
+    walk(else_branch);
+    join(_locals, after_then);
+}
+
+void function_walker::visitComparisonExpr(ComparisonExpr* expr) {
+    if (!as_logic(*expr)) return typed_ast_walker::visitComparisonExpr(expr);
+    // The code after it runs for both values
+    auto [if_true, if_false] = walk_logic(*expr);
+    _locals = std::move(if_true);
+    join(_locals, if_false);
 }
 
 void function_walker::visitConditionalExpr(ConditionalExpr* expr) {
-    auto [then_state, else_state] = visit_condition(*expr->cond);
-    _state = std::move(then_state);
-    expr->thenExpr->accept(this);
-    std::swap(_state, else_state);
-    expr->elseExpr->accept(this);
-    join(_state, else_state);
+    walk_branches(expr->cond, expr->thenExpr, expr->elseExpr);
     expr->exprType = expr->thenExpr->exprType;
     expr->exprType.unite(expr->elseExpr->exprType);
 }
 
 void function_walker::visitIfStmt(IfStmt* stmt) {
-    auto [then_state, else_state] = visit_condition(*stmt->cond);
-    _state = std::move(then_state);
-    walk(stmt->thenBlock);
-    std::swap(_state, else_state);
-    walk(stmt->elseBlock);
-    join(_state, else_state);
+    walk_branches(stmt->cond, stmt->thenBlock, stmt->elseBlock);
 }
 
 void function_walker::visitWhileStmt(WhileStmt* stmt) {
-    auto breaks = std::exchange(_breaks, {}), continues = std::exchange(_continues, {});
-    // An iteration can change the types that the next one starts with
-    state start = _state, end;
+    auto outer_break = std::exchange(_at_break, UNREACHABLE), outer_continue = std::exchange(_at_continue, UNREACHABLE);
+    // An iteration starts with the types from before the loop, and from the end of every other iteration
+    // The body is walked again until the end of it adds nothing to these
+    locals_state iteration_start = _locals, after_loop;
     do {
-        _state = start;
-        _assigned = false;
-        end = {};
-        if (stmt->cond) {
-            auto [if_true, if_false] = visit_condition(*stmt->cond);
-            _state = std::move(if_true);
-            end = std::move(if_false);
-        }
+        _locals = iteration_start;
+        _statement_assigned_local = false;
+        auto [if_true, if_false] = walk_condition(stmt->cond);
+        _locals = std::move(if_true);
+        after_loop = std::move(if_false);
         walk(stmt->loopBody);
-        join(_state, std::exchange(_continues, {}));
-        if (stmt->afterLoopExpr) stmt->afterLoopExpr->accept(this);
-    } while (join(start, _state));
-    join(end, _breaks);
-    _state = std::move(end);
-    _breaks = std::move(breaks);
-    _continues = std::move(continues);
+        join(_locals, std::exchange(_at_continue, UNREACHABLE));
+        walk(stmt->afterLoopExpr);
+    } while (join(iteration_start, _locals));
+    join(after_loop, _at_break);
+    _locals = std::move(after_loop);
+    _at_break = std::move(outer_break);
+    _at_continue = std::move(outer_continue);
 }
 
 void function_walker::visitSwitchStmt(SwitchStmt* stmt) {
-    stmt->cond->accept(this);
-    auto breaks = std::exchange(_breaks, {}), advances = std::exchange(_advances, {});
-    auto start = _state;
-    for (auto& body : stmt->cases) {
-        // Reached from the switch itself, or by an advance in the previous case
-        _state = start;
-        join(_state, std::exchange(_advances, {}));
-        walk(body);
-        join(_breaks, _state);
+    walk(stmt->cond);
+    // `case c:` runs if cond == c, and default if cond isn't equal to any of the constants
+    vector<locals_state> case_starts(stmt->cases.size());
+    auto no_match = _locals;
+    for (auto& [constant, index] : stmt->constants) {
+        vector<type> if_equal { stmt->cond->exprType, literal_kind(constant) }, if_not_equal = if_equal;
+        apply(table::equal, if_equal, TRUE);
+        apply(table::equal, if_not_equal, FALSE);
+        join(case_starts[index], assume(_locals, *stmt->cond, if_equal[0]));
+        no_match = assume(std::move(no_match), *stmt->cond, if_not_equal[0]);
     }
-    _state = std::move(_breaks);
-    join(_state, _advances);
-    // Without a default it's possible that no case runs
-    if (stmt->defaultCaseBlockNum == -1) join(_state, start);
-    _breaks = std::move(breaks);
-    _advances = std::move(advances);
+    bool has_default = stmt->defaultCaseBlockNum != -1;
+    if (has_default) case_starts[stmt->defaultCaseBlockNum] = no_match;
+
+    auto outer_break = std::exchange(_at_break, UNREACHABLE), outer_advance = std::exchange(_at_advance, UNREACHABLE);
+    for (size_t i = 0; i < stmt->cases.size(); i++) {
+        // An advance in the previous case also gets here
+        _locals = std::move(case_starts[i]);
+        join(_locals, std::exchange(_at_advance, UNREACHABLE));
+        walk(stmt->cases[i]);
+        // The end of a case leaves the switch like a break
+        join(_at_break, _locals);
+    }
+    _locals = std::move(_at_break);
+    join(_locals, _at_advance);
+    if (!has_default) join(_locals, no_match);
+    _at_break = std::move(outer_break);
+    _at_advance = std::move(outer_advance);
 }
 
 void function_walker::visitUncondJump(UncondJump* stmt) {
-    join(stmt->jmpType == JumpType::BREAK ? _breaks : stmt->jmpType == JumpType::CONTINUE ? _continues : _advances, _state);
-    _state.reset();
+    auto& at_jump = stmt->jmpType == JumpType::BREAK ? _at_break : stmt->jmpType == JumpType::CONTINUE ? _at_continue : _at_advance;
+    join(at_jump, _locals);
+    _locals = UNREACHABLE;
 }
 
 void function_walker::visitReturnStmt(ReturnStmt* stmt) {
-    stmt->expr->accept(this);
-    if (_state) _result.unite(stmt->expr->exprType);
-    _state.reset();
-}
-
-#pragma endregion
-
-#pragma region Operators and literals
-
-void function_walker::visitArithmeticExpr(ArithmeticExpr* expr) {
-    expr->lhs->accept(this);
-    expr->rhs->accept(this);
-    expr->exprType = operation_result(expr->opType == ArithmeticOp::ADD, expr->lhs->exprType, expr->rhs->exprType);
-    for (auto side : { expr->lhs, expr->rhs }) narrow(_state, side, expr->exprType);
-}
-
-void function_walker::visitComparisonExpr(ComparisonExpr* expr) {
-    if (expr->opType == ComparisonOp::AND || expr->opType == ComparisonOp::OR) return visit_logic(*expr);
-    expr->lhs->accept(this);
-    expr->rhs->accept(this);
-    expr->exprType = BOOL;
-    if (expr->opType == ComparisonOp::EQUAL || expr->opType == ComparisonOp::NOT_EQUAL) return;
-    for (auto side : { expr->lhs, expr->rhs }) narrow(_state, side, NUMBER);
-}
-
-void function_walker::visitUnaryExpr(UnaryExpr* expr) {
-    if (expr->opType == UnaryOp::NEG) return visit_logic(*expr);
-    expr->rhs->accept(this);
-    expr->exprType = expr->rhs->exprType.intersection(NUMBER);
-    if (expr->opType == UnaryOp::FNEG || expr->opType == UnaryOp::BIN_NEG) return narrow(_state, expr->rhs, NUMBER);
-    // Increments store the new value
-    if (expr->rhs->type == NodeType::VAR_READ) return store(static_cast<VarRead&>(*expr->rhs).varPtr.get(), expr->exprType);
-    // The parser and module_builder reject everything that isn't a variable or a field, a[i]++ is a CollectionSet
-    auto& field = static_cast<InstGet&>(*expr->rhs);
-    add_to_field(field.instance->exprType, field.field, expr->exprType);
-}
-
-void function_walker::visitLiteralExpr(LiteralExpr* expr) {
-    constexpr kind kinds[] = { NUMBER, BOOL, NIL, STRING };
-    expr->exprType = kinds[expr->val.index()];
-}
-
-void function_walker::visitHashmapExpr(HashmapExpr* expr) {
-    for (auto& value : expr->fields | std::views::values) {
-        value->accept(this);
-        add_shared(expr->site.elements, value->exprType);
-    }
-    expr->exprType = expr->site;
-}
-
-void function_walker::visitArrayExpr(ArrayExpr* expr) {
-    for (auto& value : expr->fields) {
-        value->accept(this);
-        add_shared(expr->site.elements, value->exprType);
-    }
-    expr->exprType = expr->site;
-}
-
-#pragma endregion
-
-#pragma region Collections and instances
-
-type function_walker::narrow_index(const exprPtr& collection, const exprPtr& index) {
-    // Kinds that work together, everything else is a runtime error
-    kind_set collections, indices;
-    auto allow = [&](kind collection_kind, kind index_kind) {
-        if (!collection->exprType.intersects(collection_kind) || !index->exprType.intersects(index_kind)) return;
-        collections = collections | collection_kind;
-        indices = indices | index_kind;
-    };
-    allow(ARRAY, NUMBER);
-    allow(HASHMAP, STRING);
-    narrow(_state, collection, collections);
-    narrow(_state, index, indices);
-    return collection->exprType.intersection(collections);
-}
-
-void function_walker::visitCollectionGet(CollectionGet* expr) {
-    expr->collection->accept(this);
-    expr->field->accept(this);
-    expr->exprType = element_type(narrow_index(expr->collection, expr->field));
-}
-
-void function_walker::visitCollectionSet(CollectionSet* expr) {
-    expr->collection->accept(this);
-    expr->field->accept(this);
-    expr->toStore->accept(this);
-    auto collection = narrow_index(expr->collection, expr->field);
-    expr->exprType = stored(expr->operationType, element_type(collection), expr->toStore->exprType);
-    for (auto site : collections(collection)) add_shared(site->elements, expr->exprType);
-}
-
-void function_walker::add_to_field(const type& instance, const string& name, const type& values) {
-    for (auto klass : classes(instance))
-        if (auto field = klass->fields.find(name); field != klass->fields.end()) add_shared(field->second.values, values);
-}
-
-void function_walker::narrow_member(const exprPtr& instance, const string& name) {
-    narrow(_state, instance, instances_if(instance->exprType, [&](auto& klass) {
-        return klass.fields.contains(name) || klass.methods.contains(name);
-    }));
-}
-
-void function_walker::visitInstGet(InstGet* expr) {
-    expr->instance->accept(this);
-    expr->exprType = member_type(expr->instance->exprType, expr->field);
-    narrow_member(expr->instance, expr->field);
-}
-
-void function_walker::visitInstSet(InstSet* expr) {
-    expr->instance->accept(this);
-    expr->toStore->accept(this);
-    auto& instance = expr->instance->exprType;
-    expr->exprType = stored(expr->operationType, member_type(instance, expr->field), expr->toStore->exprType);
-    add_to_field(instance, expr->field, expr->exprType);
-    narrow_member(expr->instance, expr->field);
-}
-
-#pragma endregion
-
-#pragma region Calls
-
-vector<type> function_walker::visit_args(const vector<exprPtr>& args) {
-    vector<type> types;
-    for (auto& arg : args) {
-        arg->accept(this);
-        types.push_back(arg->exprType);
-    }
-    return types;
-}
-
-type function_walker::call(FunctionType& func, const vector<type>& args) {
-    // The call is a runtime error
-    if (func.params.size() != args.size()) return EMPTY;
-    if (func.is_native) return call_native(func, args);
-    for (size_t i = 0; i < args.size(); i++) add_shared(func.params[i], args[i]);
-    return func.result;
-}
-
-// Takes a (possibly) generic parameter and the mapping, and produces out concrete type from that mapping
-// T|nil becomes number|nil
-static type substitute(const type& generic, const generics& deduced) {
-    type result = generic.simple();
-    for (auto site : generic.sites())
-        if (auto found = deduced.find(site); found != deduced.end()) result.unite(found->second);
-    return result;
-}
-
-bool function_walker::match(const type& param, const type& arg, generics& deduced) {
-    bool changed = false;
-    // Loops because a param could be a union of things, eg. array<T> | hashmap<T>
-    for (auto site : param.sites()) {
-        assert(site->value_kind == GENERIC_PARAM && "Signatures of natives can only have generic_params");
-        auto& generic = static_cast<const generic_param&>(*site);
-        // T can be anything, but an array<T> only matches arrays
-        auto matching = arg.intersection(generic.matches);
-        // T can be the type of more than 1 argument, its final type is the union of everything passed as T
-        changed |= deduced[site].unite(matching);
-
-        // The 'in' types go into a (potentially compound) generic
-        vector<type> in;
-        for (auto& type : generic.in) in.push_back(substitute(type, deduced));
-        // Functions are called with `in`, so they learn more about their arguments
-        auto out = call(matching, in);
-        for (auto collection : collections(matching)) {
-            assert(in.size() <= 1 && "Arrays and hashmaps store one type, `in` is empty if the native only reads them");
-            // 'in' is stored into the collection, so we add it to the union
-            if (!in.empty()) add_shared(collection->elements, in[0]);
-            out.unite(collection->elements);
-        }
-        changed |= match(generic.out, out, deduced);
-    }
-    return changed;
-}
-
-type function_walker::call_native(const FunctionType& native, const vector<type>& args) {
-    generics deduced;
-    // Repeats because T can still change after it was used, eg. arr_push(nums, 5) stores a T in nums before it gets to the 5
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (size_t i = 0; i < args.size(); i++) changed |= match(native.params[i], args[i], deduced);
-    }
-    return substitute(native.result, deduced);
-}
-
-type function_walker::call(const type& callee, const vector<type>& args) {
-    type result;
-    if (callee.has_unknown_site(FUNCTION)) {
-        // An unknown function can return anything, and store anything in the arrays and hashmaps it gets
-        result = ANY;
-        for (auto& arg : args)
-            for (auto site : collections(arg))
-                add_shared(site->elements, ANY);
-    }
-    for (auto func : functions(callee)) result.unite(call(*func, args));
-    return result;
-}
-
-void function_walker::visitCallExpr(CallExpr* expr) {
-    expr->callee->accept(this);
-    expr->exprType = call(expr->callee->exprType, visit_args(expr->args));
-    narrow(_state, expr->callee, FUNCTION);
-}
-
-void function_walker::visitInvokeExpr(InvokeExpr* expr) {
-    expr->inst->accept(this);
-    auto args = visit_args(expr->args);
-    // The members of unknown instances are unknown too
-    expr->exprType = expr->inst->exprType.has_unknown_site(INSTANCE) ? call(ANY, args) : EMPTY;
-    for (auto klass : classes(expr->inst->exprType)) {
-        auto self = instances_if(expr->inst->exprType, [&](auto& other) { return &other == klass; });
-        auto method = klass->methods.find(expr->field);
-        if (method == klass->methods.end()) {
-            expr->exprType.unite(call(member_type(self, expr->field), args));
-            continue;
-        }
-        auto with_this = args;
-        with_this.insert(with_this.begin(), self);
-        expr->exprType.unite(call(*method->second.func, with_this));
-    }
-    narrow_member(expr->inst, expr->field);
-}
-
-void function_walker::visitNewExpr(NewExpr* expr) {
-    auto args = visit_args(expr->args);
-    args.insert(args.begin(), expr->site);
-    if (auto constructor = expr->site.klass->constructor()) call(*constructor, args);
-    expr->exprType = expr->site;
+    walk(stmt->expr);
+    if (_locals != UNREACHABLE) _return_type.unite(stmt->expr->exprType);
+    _locals = UNREACHABLE;
 }
 
 #pragma endregion

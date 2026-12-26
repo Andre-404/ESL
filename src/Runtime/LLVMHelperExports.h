@@ -67,11 +67,12 @@ EXPORT void rt_error(const char* msg, uint8_t errType, uint64_t val1, uint64_t v
     }, nullptr);
     exit(64);
 }
-// The function of a closure, the class of an instance, the tag of any other value
+// The function of a closure, the class of an instance, the value of a bool, the tag of any other value
 static uint64_t type_id(Value val){
     if(is<rt_closure>(val)) return reinterpret_cast<uint64_t>(as<rt_closure>(val)->fn());
     if(is<rt_inst>(val)) return reinterpret_cast<uint64_t>(as<rt_inst>(val)->get_class());
     if(is_num(val)) return 0;
+    if(is_bool(val)) return val;
     return val & (is_obj(val) ? mask_tag | mask_rt_type : mask_tag);
 }
 // For -check-types: exits with an error if the value has none of the types that were inferred for it

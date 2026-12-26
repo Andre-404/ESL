@@ -8,6 +8,7 @@
 #include "SemanticAnalysis/semanticAnalyzer.h"
 #include "Codegen/Passes/AST/ast-verifier.h"
 #include "Codegen/Passes/TypedAST/build-modules.h"
+#include "TypedAST/type-rules.h"
 #include "Codegen/Passes/CFG/infer-types.h"
 #include "Codegen/Passes/CFG/type-errors.h"
 #include "Codegen/Passes/CFG/unused-functions.h"
@@ -29,7 +30,7 @@ static void windowsSetTerminalProcessing(){
 
 template<class compiler>
 static auto compile(const vector<CFG::typed_module_ptr>& modules) {
-    return compiler(*modules.back()->file, CFG::native_functions(), ESLJIT::getJIT().getDL()).compile(modules, "func.main");
+    return compiler(*modules.back()->file, types::native_functions(), ESLJIT::getJIT().getDL()).compile(modules, "func.main");
 }
 
 int main(int argc, char* argv[]) {

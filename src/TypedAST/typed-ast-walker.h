@@ -6,10 +6,15 @@ namespace CFG {
     // Visits a whole tree in execution order, a pass overrides the visits of the nodes it handles
     class typed_ast_walker : public CFGVisitor {
     protected:
-        void walk(const exprPtr& expr) { if (expr) expr->accept(this); }
+        // Every expression goes through this
+        virtual void walk(const exprPtr& expr) { if (expr) expr->accept(this); }
         void walk(const vector<exprPtr>& exprs) { for (auto& expr : exprs) walk(expr); }
-        void walk(const Block& block) { for (auto& stmt : block.stmts) stmt->accept(this); }
+        virtual void walk(const Block& block) { for (auto& stmt : block.stmts) stmt->accept(this); }
     public:
+        void walk(const typed_module& module) {
+            for (auto& decl : module.declarations) decl->accept(this);
+            walk(module.init->block);
+        }
         void visitVarDecl(VarDecl*) override {}
         void visitVarRead(VarRead*) override {}
         void visitVarStore(VarStore* expr) override { walk(expr->toStore); }

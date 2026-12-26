@@ -1,6 +1,7 @@
 #pragma once
 #include "../../../Includes/fmt/core.h"
 #include "../../../TypedAST/typed-ast-defs.h"
+#include "../../../TypedAST/type-rules.h"
 
 class CFGPrinter : CFG::CFGVisitor{
     string indent;
@@ -9,7 +10,7 @@ class CFGPrinter : CFG::CFGVisitor{
         using namespace types;
         if (ty.empty()) return "nothing";
         string result;
-        for (int i = 0; i < size_t(GENERIC_PARAM); i++) {
+        for (int i = 0; i < KIND_COUNT; i++) {
             auto kind = types::kind(i);
             if (!(ty.kinds() & kind)) continue;
             result += (result.empty() ? "" : "|") + to_string(kind);

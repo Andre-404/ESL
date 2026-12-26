@@ -7,11 +7,10 @@
 #include <utility>
 
 namespace types {
-    // A new kind goes anywhere before GENERIC_PARAM, and needs a name in to_string and a tag in checked-compiler.cpp
+    // A new kind goes anywhere before INSTANCE, and needs a name in to_string and a tag in checked-compiler.cpp
+    // True and false are separate so that a condition can say what it is for a value: `x == null` is only true if x is nil
     enum class kind {
-        NIL, BOOL, NUMBER, STRING, MUTEX, ARRAY, HASHMAP, FUNCTION, INSTANCE,
-        // The T in array<T>, only in the signatures of natives. Expressions never have it, each call deduces what T is
-        GENERIC_PARAM
+        NIL, FALSE, TRUE, NUMBER, STRING, MUTEX, ARRAY, HASHMAP, FUNCTION, INSTANCE
     };
     using enum kind;
 
@@ -31,18 +30,25 @@ namespace types {
     constexpr kind_set operator&(kind_set a, kind_set b) { return kind_set(a.bits & b.bits); }
     constexpr kind_set operator~(kind_set kinds) { return kind_set(~kinds.bits); }
 
-    // All kinds before GENERIC_PARAM
-    constexpr kind_set ANY(kind_set(GENERIC_PARAM).bits - 1);
+    constexpr int KIND_COUNT = std::to_underlying(INSTANCE) + 1;
+    constexpr kind_set ANY((1u << KIND_COUNT) - 1);
+    constexpr kind_set BOOL = FALSE | TRUE;
     // Type of something that never has a value
     constexpr kind_set EMPTY;
     // E.g. number|string
     inline string to_string(kind_set kinds) {
-        if (kinds == ANY) return "anything";
-        constexpr const char* names[] = { "null", "bool", "number", "string", "mutex", "array", "hashmap", "function", "instance" };
-        static_assert(std::size(names) == size_t(GENERIC_PARAM));
+        // A name for more than one kind goes first
+        constexpr std::pair<kind_set, const char*> names[] = {
+            { ANY, "anything" }, { NIL, "null" }, { BOOL, "bool" }, { FALSE, "false" }, { TRUE, "true" }, { NUMBER, "number" }, { STRING, "string" },
+            { MUTEX, "mutex" }, { ARRAY, "array" }, { HASHMAP, "hashmap" }, { FUNCTION, "function" }, { INSTANCE, "instance" }
+        };
+        static_assert(std::size(names) == KIND_COUNT + 2);
         string result;
-        for (int i = 0; i < std::size(names); i++)
-            if (kinds & kind(i)) result += (result.empty() ? "" : "|") + string(names[i]);
+        for (auto& [named, name] : names) {
+            if ((kinds & named) != named) continue;
+            result += (result.empty() ? "" : "|") + string(name);
+            kinds = kinds & ~named;
+        }
         return result;
     }
 
@@ -51,6 +57,8 @@ namespace types {
     // that can contain other values (arrays, hashmaps, closures, etc.) that contain additional information
     struct alloc_site {
         kind value_kind;
+        // A site that stands for more values, these included: the class of a `new` expression
+        alloc_site* part_of = nullptr;
     };
 
     // Union of all types an expression can possibly have,
@@ -63,7 +71,9 @@ namespace types {
         // Arrays, hashmaps, functions and instances that are made at these sites
         ankerl::unordered_dense::set<alloc_site*> _sites;
 
-        bool contains(alloc_site* site) const { return _simple & site->value_kind || _sites.contains(site); }
+        bool contains(alloc_site* site) const {
+            return _simple & site->value_kind || _sites.contains(site) || _sites.contains(site->part_of);
+        }
     public:
         // Empty. Explicit so that `{}` isn't a type, it looks like "unknown" but that's ANY
         explicit type() = default;
@@ -84,7 +94,6 @@ namespace types {
         // If it returns true it means that this type can be any possible
         // function/instance/array/hashmap
         bool has_unknown_site(kind_set kinds) const { return bool(_simple & kinds); }
-        kind_set simple() const { return _simple; }
         const auto& sites() const { return _sites; }
 
         // Returns whether the type changed
@@ -103,28 +112,13 @@ namespace types {
             return result;
         }
         // Values of this type that aren't in the other one
+        // Types that represent all sites (eg. all instances/arrays/hashmaps)
+        // cannot take out a specific instance (say class A specifically)
         type difference(const type& other) const {
             type result(_simple & ~other._simple);
             for (auto site : _sites) if (!other.contains(site)) result._sites.insert(site);
             return result;
         }
-    };
-
-    // Placeholder for a type in the signature of a native
-    // Nothing is allocated for it, it's a site because each parameter has to be different from other to allow
-    // func(T param1, U param2)
-    //
-    // Arrays, hashmaps and functions in a signature also say how the native uses them, like Array<in T> in Kotlin
-    struct generic_param : alloc_site {
-        // Kinds of arguments that it stands for: ANY for T, ARRAY for an array<T>
-        kind_set matches;
-        // What the native stores in the array (at most one type), or the arguments it calls the function with
-        vector<type> in;
-        // What the native reads from the array, or uses of what the function returns
-        type out;
-
-        generic_param(kind_set matches = ANY, vector<type> in = {}, type out = EMPTY)
-            : alloc_site(GENERIC_PARAM), matches(matches), in(std::move(in)), out(std::move(out)) {}
     };
 
     // An array or hashmap literal
@@ -135,18 +129,16 @@ namespace types {
 
     struct FunctionType : alloc_site {
         string name;
-        // Of an ESL function: the arguments of all calls, grows during type inference
+        // The arguments of all calls, grows during type inference
         // Useful for optimizing functions that are only ever called with the same typed arguments
-        // Of a native: its generic signature, never changes, see natives.cpp
         vector<type> params;
         type result;
-        bool is_native = false;
 
-        FunctionType(string name, vector<type> params) : alloc_site(FUNCTION), name(std::move(name)), params(std::move(params)) {}
-        FunctionType(string name, size_t param_count) : FunctionType(std::move(name), vector<type>(param_count)) {}
+        FunctionType(string name, size_t param_count) : alloc_site(FUNCTION), name(std::move(name)), params(param_count) {}
     };
 
-    struct ClassType {
+    // As a site it stands for all instances of exactly this class, no matter where they are made
+    struct ClassType : alloc_site {
         struct field {
             // Everything that's ever stored in this field
             type values;
@@ -169,7 +161,10 @@ namespace types {
         // Id of the class is `first`, ids of its subclasses are in [first, last]
         int first = 0;
         int last = 0;
+        // Instances of this class and its subclasses
+        type instances;
 
+        ClassType() : alloc_site(INSTANCE) {}
         void inherit(const std::shared_ptr<ClassType> _parent){
             parent = _parent;
             methods = parent->methods;
@@ -180,15 +175,6 @@ namespace types {
             auto method = methods.find(ctor);
             return method == methods.end() ? nullptr : method->second.func.get();
         }
-        // Also true for the class itself
-        bool derives_from(const ClassType& other) const { return first >= other.first && last <= other.last; }
-    };
-
-    // A `new` expression
-    struct instance_site : alloc_site {
-        std::shared_ptr<ClassType> klass;
-
-        instance_site(std::shared_ptr<ClassType> klass) : alloc_site(INSTANCE), klass(std::move(klass)) {}
     };
 
     // Filter out sites that don't match kinds
@@ -199,20 +185,14 @@ namespace types {
             | std::views::transform([](alloc_site* site) { return static_cast<T*>(site); });
     }
     inline auto functions(const type& ty) { return sites_as<FunctionType>(ty, FUNCTION); }
-    inline auto instances(const type& ty) { return sites_as<instance_site>(ty, INSTANCE); }
-    // The instances in a type whose class passes the test, unknown ones always do
-    template<class Test>
-    type instances_if(const type& ty, Test test) {
-        type result = ty.has_unknown_site(INSTANCE) ? INSTANCE : EMPTY;
-        for (auto site : instances(ty)) if (test(*site->klass)) result.unite(*site);
-        return result;
-    }
     inline auto collections(const type& ty) { return sites_as<collection_site>(ty, ARRAY | HASHMAP); }
-    // Returns a set of classes, dedupes if we have multiple instance_sites of the same class
+    inline auto instances(const type& ty) { return sites_as<alloc_site>(ty, INSTANCE); }
+    inline ClassType& class_of(alloc_site& instance) { return static_cast<ClassType&>(instance.part_of ? *instance.part_of : instance); }
+    // Returns a set of classes, dedupes if we have more than one `new` of the same class
     inline vector<ClassType*> classes(const type& ty) {
         vector<ClassType*> result;
-        for (auto site : instances(ty))
-            if (auto klass = site->klass.get(); !std::ranges::contains(result, klass)) result.push_back(klass);
+        for (auto instance : instances(ty))
+            if (auto klass = &class_of(*instance); !std::ranges::contains(result, klass)) result.push_back(klass);
         return result;
     }
     // Null if it can be more than one function, or an unknown one
@@ -220,24 +200,5 @@ namespace types {
         if (ty.has_unknown_site(FUNCTION)) return nullptr;
         auto all = functions(ty);
         return std::ranges::distance(all) == 1 ? all.front() : nullptr;
-    }
-
-    inline type element_type(const type& collection) {
-        if (collection.has_unknown_site(ARRAY | HASHMAP)) return ANY;
-        type result;
-        for (auto site : collections(collection)) result.unite(site->elements);
-        // Reading a missing key returns nil
-        if (collection.kinds() & HASHMAP) result.unite(NIL);
-        return result;
-    }
-
-    inline type member_type(const type& instance, const string& name) {
-        if (instance.has_unknown_site(INSTANCE)) return ANY;
-        type result;
-        for (auto klass : classes(instance)) {
-            if (auto field = klass->fields.find(name); field != klass->fields.end()) result.unite(field->second.values);
-            if (auto method = klass->methods.find(name); method != klass->methods.end()) result.unite(*method->second.func);
-        }
-        return result;
     }
 }

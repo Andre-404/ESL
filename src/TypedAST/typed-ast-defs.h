@@ -384,16 +384,23 @@ namespace CFG{
         }
     };
 
+    // void* is used to signal a nil value
+    using literal = std::variant<double, bool, void*, string>;
+    inline types::kind_set literal_kind(const literal& value) {
+        constexpr types::kind_set kinds[] = { types::NUMBER, types::BOOL, types::NIL, types::STRING };
+        return kinds[value.index()];
+    }
+
     class LiteralExpr : public TypedExpr{
     public:
-        // void* is used to signal a nil value
-        std::variant<double, bool, void*, string> val;
+        literal val;
         AST::LiteralDebugInfo dbgInfo;
 
-        LiteralExpr(std::variant<double, bool, void*, string> variant, AST::LiteralDebugInfo _dbgInfo)
+        LiteralExpr(literal variant, AST::LiteralDebugInfo _dbgInfo)
         : dbgInfo(_dbgInfo){
             val = variant;
             type = NodeType::LITERAL;
+            exprType = literal_kind(val);
         }
         ~LiteralExpr() {};
         void accept(CFGVisitor* vis) override{
@@ -408,7 +415,7 @@ namespace CFG{
     public:
         // Fields sorted in the order they appear in, important to eval them in that order
         vector<std::pair<string, exprPtr>> fields;
-        types::collection_site site { types::HASHMAP, types::EMPTY };
+        types::collection_site site { { types::HASHMAP }, types::EMPTY };
         AST::StructLiteralDebugInfo dbgInfo;
 
         HashmapExpr(vector<std::pair<string, exprPtr>> _fields, AST::StructLiteralDebugInfo _dbgInfo)
@@ -427,7 +434,7 @@ namespace CFG{
     class ArrayExpr : public TypedExpr{
     public:
         vector<exprPtr> fields;
-        types::collection_site site { types::ARRAY, types::EMPTY };
+        types::collection_site site { { types::ARRAY }, types::EMPTY };
         AST::ArrayLiteralDebugInfo dbgInfo;
 
         ArrayExpr(vector<exprPtr> _fields, AST::ArrayLiteralDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
@@ -567,11 +574,12 @@ namespace CFG{
     };
     class NewExpr : public TypedExpr{
     public:
-        types::instance_site site;
+        std::shared_ptr<types::ClassType> klass;
+        types::alloc_site site;
         vector<exprPtr> args;
         AST::NewExprDebugInfo dbgInfo;
 
-        NewExpr(std::shared_ptr<types::ClassType> klass, vector<exprPtr> _args, AST::NewExprDebugInfo _dbgInfo) : site(klass), dbgInfo(_dbgInfo){
+        NewExpr(std::shared_ptr<types::ClassType> _klass, vector<exprPtr> _args, AST::NewExprDebugInfo _dbgInfo) : klass(_klass), site(types::INSTANCE, _klass.get()), dbgInfo(_dbgInfo){
             args = _args;
             type = NodeType::NEW;
         }
@@ -762,7 +770,7 @@ namespace CFG{
         exprPtr cond;
         // Each constant has a literal and the index of the case it leads to
         // No constant leads to defaultCase
-        vector<std::pair<std::variant<double, bool, void*, string>, int>> constants;
+        vector<std::pair<literal, int>> constants;
         // -1 without a default case
         int defaultCaseBlockNum = -1;
         vector<Block> cases;

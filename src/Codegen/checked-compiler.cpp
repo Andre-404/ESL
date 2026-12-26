@@ -3,7 +3,8 @@
 // Type ids that check_type computes for values of these kinds
 static constexpr std::pair<types::kind, uint64_t> tags[] = {
     { types::NUMBER, 0 },
-    { types::BOOL, tag_bool },
+    { types::FALSE, val_false },
+    { types::TRUE, val_true },
     { types::NIL, val_null },
     { types::STRING, tag_obj | +object::rt_type::STRING },
     { types::MUTEX, tag_obj | +object::rt_type::MUTEX },
