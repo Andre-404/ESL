@@ -65,7 +65,7 @@ namespace {
         void check_operations(TypedExpr& expr) {
             for (auto& op : operations(expr)) {
                 auto operand_types = op.operand_types(), narrowed = operand_types;
-                expr.exprType = apply(op.rules, narrowed).first;
+                expr.exprType = apply(op.rules, narrowed);
                 // An operation never runs if one of its operands has no value
                 if (std::ranges::none_of(narrowed, &type::empty) || std::ranges::any_of(operand_types, &type::empty)) continue;
                 _errors.reportError(error_message(op, operand_types), op.token);

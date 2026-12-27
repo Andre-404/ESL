@@ -5,12 +5,14 @@
 using namespace types;
 
 namespace {
-    struct shared_type_writer {
+    // Elements, fields, parameters and results
+    struct shared_types {
         // False if apply is only asked what an operation gives
-        bool enabled;
-        bool grew = false;
+        bool store = false;
+        shared_reads* reads = nullptr;
 
-        void add(type& shared, const type& values) { if (enabled) grew |= shared.unite(values); }
+        const type& read(const type& shared) { return reads ? reads->read(shared) : shared; }
+        void add(type& shared, const type& values) { if (store) shared.unite(values); }
     };
 }
 
@@ -33,12 +35,12 @@ static type fitting_values(const rule& rule, std::span<const type> operand_types
 
 // Returns what is read from the arrays, hashmaps and fields of an operand, or what its functions return
 // Adds `stored` to those elements and fields, or passes it to the functions
-static type read_and_store(const type& operand_type, const string& member, const type& stored, shared_type_writer& writer) {
+static type read_and_store(const type& operand_type, const string& member, const type& stored, shared_types shared) {
     // An unknown array, hashmap or instance can contain anything
     type read = operand_type.has_unknown_site(ARRAY | HASHMAP | INSTANCE) ? ANY : EMPTY;
     auto use = [&](type& contents) {
-        read.unite(contents);
-        writer.add(contents, stored);
+        read.unite(shared.read(contents));
+        shared.add(contents, stored);
     };
     for (auto collection : collections(operand_type)) use(collection->elements);
     for (auto klass : classes(operand_type)) {
@@ -47,9 +49,7 @@ static type read_and_store(const type& operand_type, const string& member, const
     }
     if (operand_type.intersects(FUNCTION)) {
         vector<type> call { operand_type, stored };
-        auto [returned, grew] = apply(table::call, call, ANY, writer.enabled);
-        writer.grew |= grew;
-        read.unite(returned);
+        read.unite(apply(table::call, call, ANY, shared.store, shared.reads));
     }
     return read;
 }
@@ -58,7 +58,7 @@ static type read_and_store(const type& operand_type, const string& member, const
 // 1. Remove the values that don't fit from each operand. The rule doesn't fit if an operand has none left
 // 2. Read from the operands and store in them. Repeat this while `deduced` grows, since what was read can be stored again
 // 3. Look up the result in `deduced`
-static std::optional<type> try_apply(const rule& rule, std::span<type> operand_types, shared_type_writer& writer) {
+static std::optional<type> try_apply(const rule& rule, std::span<type> operand_types, shared_types shared) {
     if (rule.operands.size() != operand_types.size()) return {};
     // What each generic type stands for in this use of the rule
     unordered_map<const generic_type*, type> deduced;
@@ -78,7 +78,7 @@ static std::optional<type> try_apply(const rule& rule, std::span<type> operand_t
     while (std::exchange(repeat, false)) {
         for (auto [generic, operand_type] : std::views::zip(rule.operands, operand_types)) {
             if (!generic->in && !generic->out) continue;
-            auto read = read_and_store(operand_type, rule.member, generic->in ? values_of(*generic->in) : type(EMPTY), writer);
+            auto read = read_and_store(operand_type, rule.member, generic->in ? values_of(*generic->in) : type(EMPTY), shared);
             if (generic->out) repeat |= deduced[generic->out.get()].unite(read);
         }
     }
@@ -98,7 +98,7 @@ namespace {
         bool is_method = false;
     };
 }
-static vector<callee> callees(const type& called, const string& method) {
+static vector<callee> callees(const type& called, const string& method, shared_types shared = {}) {
     vector<callee> result;
     if (method.empty()) {
         if (called.has_unknown_site(FUNCTION)) result.emplace_back(nullptr, FUNCTION);
@@ -111,49 +111,49 @@ static vector<callee> callees(const type& called, const string& method) {
         if (auto found = klass.methods.find(method); found != klass.methods.end())
             result.emplace_back(found->second.func.get(), *instance, true);
         if (auto field = klass.fields.find(method); field != klass.fields.end())
-            for (auto& callee : callees(field->second.values, "")) result.emplace_back(callee.func, *instance);
+            for (auto& callee : callees(shared.read(field->second.values), "")) result.emplace_back(callee.func, *instance);
     }
     return result;
 }
 
 // Returns the result of the call, or nothing if the callee doesn't take these arguments
-static std::optional<type> try_apply(const callee& callee, std::span<type> operand_types, shared_type_writer& writer) {
+static std::optional<type> try_apply(const callee& callee, std::span<type> operand_types, shared_types shared) {
     operand_types[0] = callee.called_value;
     auto args = operand_types.subspan(callee.is_method ? 0 : 1);
     if (!callee.func) {
         // An unknown function can return anything, and store anything in the arrays and hashmaps that it gets
         for (auto& arg : args)
-            for (auto collection : collections(arg)) writer.add(collection->elements, ANY);
+            for (auto collection : collections(arg)) shared.add(collection->elements, ANY);
         return ANY;
     }
-    if (auto rule = table::native(*callee.func)) return try_apply(*rule, args, writer);
+    if (auto rule = table::native(*callee.func)) return try_apply(*rule, args, shared);
     // All calls to a function of the program share its parameters and result
     auto& params = callee.func->params;
     if (params.size() != args.size()) return {};
-    for (auto [param, arg] : std::views::zip(params, args)) writer.add(param, arg);
-    return callee.func->result;
+    for (auto [param, arg] : std::views::zip(params, args)) shared.add(param, arg);
+    return shared.read(callee.func->result);
 }
 
 #pragma endregion
 
-std::pair<type, bool> types::apply(const vector<rule>& rules, vector<type>& operand_types, kind_set expected, bool store) {
-    shared_type_writer writer { store };
+type types::apply(const vector<rule>& rules, vector<type>& operand_types, kind_set expected, bool store, shared_reads* reads) {
+    shared_types shared { store, reads };
     type result;
     // The operation works for a value if at least one rule or callee does
     vector<type> narrowed(operand_types.size());
     auto add_case = [&](const auto& rule_or_callee) {
         auto case_types = operand_types;
-        auto case_result = try_apply(rule_or_callee, case_types, writer);
+        auto case_result = try_apply(rule_or_callee, case_types, shared);
         if (!case_result || expected != ANY && !case_result->intersects(expected)) return;
         result.unite(*case_result);
         for (auto [narrowed_type, case_type] : std::views::zip(narrowed, case_types)) narrowed_type.unite(case_type);
     };
     for (auto& rule : rules) {
         if (!rule.is_call) add_case(rule);
-        else for (auto& callee : callees(operand_types[0], rule.member)) add_case(callee);
+        else for (auto& callee : callees(operand_types[0], rule.member, shared)) add_case(callee);
     }
     operand_types = std::move(narrowed);
-    return { std::move(result), writer.grew };
+    return result;
 }
 
 static vector<type> allowed_operands(const rule& rule) {

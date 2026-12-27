@@ -45,20 +45,17 @@ static exprPtr negated(TypedExpr& expr) {
 namespace {
     // Walks one function, or the top-level code of a module. Functions inside of that get their own walker
     class function_walker : typed_ast_walker {
+        // Every shared type that this function and the closures in it use
+        shared_reads& _reads;
         // At the point that the walker is at
         locals_state _locals;
         // Joined from all break, continue and advance statements in the innermost loop or switch
         locals_state _at_break, _at_continue, _at_advance;
         // Everything that the function returns
         type _return_type;
-        // Whether a parameter, result, field, element or global got new values
-        bool _shared_type_grew = false;
         // Nothing is narrowed after the current statement has assigned a local
         // In `x - (x = 1)` the - uses the old x, so it says nothing about the new one
         bool _statement_assigned_local = false;
-
-        // klass is null if func isn't a method
-        void infer_function(Function& func, const ClassType* klass = nullptr, local_types captured = {});
 
         type type_of(const VarDecl* var);
         // Replaces the type of a local, adds to the type of a global
@@ -90,19 +87,14 @@ namespace {
         void visitIfStmt(IfStmt* stmt) override;
         void visitWhileStmt(WhileStmt* stmt) override;
         void visitSwitchStmt(SwitchStmt* stmt) override;
-        void visitFuncDecl(FuncDecl* decl) override { infer_function(*decl->fn); }
-        void visitClassDecl(ClassDecl* decl) override {
-            for (auto& [method, slot] : decl->methods | std::views::values) infer_function(*method.code, decl->classType.get());
-        }
-
         void walk(const Block& block) override;
         // Walks the operands of an expression, then infers its type
         void walk(const exprPtr& expr) override;
-    public:
-        explicit function_walker(local_types locals = {}) : _locals(std::move(locals)) {}
 
-        using typed_ast_walker::walk;
-        bool shared_type_grew() const { return _shared_type_grew; }
+        function_walker(shared_reads& reads, local_types locals) : _reads(reads), _locals(std::move(locals)) {}
+    public:
+        // klass is null if func isn't a method. Everything that func reads is added to reads
+        static void infer_function(Function& func, const ClassType* klass, shared_reads& reads, local_types captured = {});
     };
 }
 
@@ -119,8 +111,7 @@ void function_walker::walk(const exprPtr& expr) {
     for (auto& op : operations(*expr)) {
         auto operand_types = op.operand_types();
         // Code that can't be reached doesn't modify global state
-        auto [result, modified] = apply(op.rules, operand_types, ANY, _locals != UNREACHABLE);
-        _shared_type_grew |= modified;
+        auto result = apply(op.rules, operand_types, ANY, _locals != UNREACHABLE, &_reads);
         // apply only leaves the values that the operation works for, so the locals among the operands are narrowed to those
         // E.g. for `a.x += b`: reading a.x narrows a to instances that have x. If x is a number, the + narrows b to a number
         narrow_operands(_locals, op, operand_types);
@@ -128,32 +119,49 @@ void function_walker::walk(const exprPtr& expr) {
     }
 }
 
-void function_walker::infer_function(Function& func, const ClassType* klass, local_types captured) {
+void function_walker::infer_function(Function& func, const ClassType* klass, shared_reads& reads, local_types captured) {
     auto& signature = *func.fnTy;
     auto locals = std::move(captured);
     for (size_t i = 0; i < func.args.size(); i++)
-        locals[func.args[i].get()] = signature.params[i];
+        locals[func.args[i].get()] = reads.read(signature.params[i]);
     // A method can be called with any `this`, but it's a runtime error if that isn't an instance of its class
     if (klass) {
         auto& self = locals[func.args[0].get()];
         self = self.intersection(klass->instances);
     }
-    function_walker walker(std::move(locals));
+    function_walker walker(reads, std::move(locals));
     walker.walk(func.block);
-    _shared_type_grew |= walker._shared_type_grew;
-    _shared_type_grew |= signature.result.unite(walker._return_type);
+    signature.result.unite(walker._return_type);
 }
 
 void CFG::infer_types(const vector<typed_module_ptr>& modules) {
+    // A function, a method or the top-level code of a module. Closures are part of the code they are in
+    struct code {
+        Function* func;
+        const ClassType* klass = nullptr;
+        // Empty if it wasn't walked yet
+        std::optional<shared_reads> reads = {};
+    };
+    vector<code> program;
+    for (auto& module : modules) {
+        for (auto& decl : module->declarations) {
+            if (decl->type == NodeType::FUNC_DECL) program.emplace_back(static_cast<FuncDecl&>(*decl).fn.get());
+            else {
+                auto& klass = static_cast<ClassDecl&>(*decl);
+                for (auto& [method, slot] : klass.methods | std::views::values) program.emplace_back(method.code.get(), klass.classType.get());
+            }
+        }
+        program.emplace_back(module->init.get());
+    }
+
     add_nil_to_unassigned_fields(modules);
-    // Functions that were already walked can use a shared type that grew later, so all of them are walked again
-    bool shared_type_grew = true;
-    while (shared_type_grew) {
-        shared_type_grew = false;
-        for (auto& module : modules) {
-            function_walker walker;
-            walker.walk(*module);
-            shared_type_grew |= walker.shared_type_grew();
+    // Code that was already walked can have read a shared type that grew later, then it's walked again
+    bool walked = true;
+    while (std::exchange(walked, false)) {
+        for (auto& [func, klass, reads] : program) {
+            if (reads && !reads->changed()) continue;
+            function_walker::infer_function(*func, klass, reads.emplace());
+            walked = true;
         }
     }
 }
@@ -162,14 +170,14 @@ void CFG::infer_types(const vector<typed_module_ptr>& modules) {
 
 type function_walker::type_of(const VarDecl* var) {
     if (_locals == UNREACHABLE) return EMPTY;
-    if (var->varType != VarType::LOCAL) return var->declType;
+    if (var->varType != VarType::LOCAL) return _reads.read(var->declType);
     auto local = _locals->find(var);
     return local == _locals->end() ? EMPTY : local->second;
 }
 
 void function_walker::assign(VarDecl* var, const type& value) {
     if (_locals == UNREACHABLE) return;
-    if (var->varType != VarType::LOCAL) _shared_type_grew |= var->declType.unite(value);
+    if (var->varType != VarType::LOCAL) var->declType.unite(value);
     else {
         (*_locals)[var] = value;
         _statement_assigned_local = true;
@@ -199,7 +207,7 @@ void function_walker::visitCreateClosureExpr(CreateClosureExpr* expr) {
     local_types captured;
     for (auto& [outer, inner] : expr->fn->freevars)
         captured[inner.get()] = type_of(outer.get());
-    infer_function(*expr->fn, nullptr, std::move(captured));
+    infer_function(*expr->fn, nullptr, _reads, std::move(captured));
 }
 
 #pragma endregion
@@ -229,7 +237,7 @@ condition_locals function_walker::walk_condition(const exprPtr& cond) {
     if (auto operand = negated(*cond)) {
         auto [if_true, if_false] = walk_condition(operand);
         vector<type> operand_types { operand->exprType };
-        cond->exprType = apply(table::logical_not, operand_types).first;
+        cond->exprType = apply(table::logical_not, operand_types);
         // Also removes the values that ! doesn't work for
         return { assume(std::move(if_false), *cond, TRUTHY), assume(std::move(if_true), *cond, FALSY) };
     }

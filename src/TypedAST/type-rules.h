@@ -39,13 +39,25 @@ namespace types {
         const rule* native(const FunctionType& func);
     }
 
+    // Shared types (parameters, results, fields, elements and globals) that some code has read, and what they were then
+    class shared_reads {
+        ankerl::unordered_dense::map<const type*, type> _reads;
+    public:
+        const type& read(const type& shared) {
+            _reads.try_emplace(&shared, shared);
+            return shared;
+        }
+        bool changed() const { return std::ranges::any_of(_reads, [](auto& read) { return *read.first != read.second; }); }
+    };
+
     // Returns the type of what an operation gives for operands of these types
     // Removes the values that the operation doesn't work for from operand_types. If it never works, all of them are empty
     //
     // expected: ignores rules that can't give one of these values
-    // store: adds to the types of the elements, fields and parameters that the rules store in, and returns whether any of them grew
+    // store: adds to the types of the elements, fields and parameters that the rules store in
     //        Not together with expected, because a rule stores before its result is known
-    std::pair<type, bool> apply(const vector<rule>& rules, vector<type>& operand_types, kind_set expected = ANY, bool store = false);
+    // reads: gets the types of all elements, fields and results that the operation reads
+    type apply(const vector<rule>& rules, vector<type>& operand_types, kind_set expected = ANY, bool store = false, shared_reads* reads = nullptr);
     // For error messages: the operand types that each rule takes
     // A call has one entry for each function that it can get to: the function, then what its parameters take
     vector<vector<type>> accepted_operands(const vector<rule>& rules, const type& called);
@@ -57,11 +69,11 @@ namespace types {
     // Everything that's stored in the arrays and hashmaps
     inline type element_type(const type& collection) {
         vector<type> operand_types { collection, NUMBER | STRING };
-        return apply(table::index, operand_types).first;
+        return apply(table::index, operand_types);
     }
     // Type of a field or method
     inline type member_type(const type& instance, const string& name) {
         vector<type> operand_types { instance };
-        return apply(table::member(name), operand_types).first;
+        return apply(table::member(name), operand_types);
     }
 }
