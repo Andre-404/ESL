@@ -27,14 +27,14 @@ namespace object {
                 return x->compare(y);
             }
         };
-        
+
         static constexpr bool needs_zeroing = false;
 
         explicit rt_string(uint32_t sz) : rt_obj(tag), _size(sz) {
             get_str()[sz] = '\0';
         }
 
-        char* get_str() const { return (char*)(this + 1);}
+        char* get_str() const { return (char*)(this + 1); }
         uint32_t sz() const { return _size; }
         std::string_view view() const { return { get_str(), _size }; }
 

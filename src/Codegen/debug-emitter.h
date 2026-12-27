@@ -4,36 +4,36 @@
 #include "llvm/IR/Module.h"
 #include "../common.h"
 #include "../Includes/unorderedDense.h"
-#include "../moduleDefs.h"
+#include "../module-defs.h"
 #include "../TypedAST/types.h"
 
-namespace llvm{
+namespace llvm {
     class DIScope;
     class DIType;
     class DIFile;
     class DICompileUnit;
 }
 
-namespace compileCore{
-    class DebugEmitter {
+namespace compile_core {
+    class debug_emitter {
     public:
-        DebugEmitter() {}
-        DebugEmitter(llvm::Module& module, File& mainModule, bool isOpt);
-        void addInitFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* func, File& file);
-        void addNewFunc(llvm::IRBuilder<>& IRBuilder, llvm::Function* func, types::FunctionType& fnty, Token& location);
-        void addScope(llvm::IRBuilder<>& IRBuilder, Token& location);
-        void popScope(llvm::IRBuilder<>& IRBuilder, Token& location);
-        void emitNewLocation(llvm::IRBuilder<>& IRBuilder, Token& location);
-        void addLocalVarDecl(llvm::IRBuilder<>& IRBuilder, llvm::Value* inst, Token& var, bool isParam, int argnum = 0);
-        void addGlobalVar(llvm::GlobalVariable* var, Token& token);
+        debug_emitter() = default;
+        debug_emitter(llvm::Module& module, source_file& main_module, bool is_opt);
+        void add_init_func(llvm::IRBuilder<>& b, llvm::Function* func, source_file& file);
+        void add_new_func(llvm::IRBuilder<>& b, llvm::Function* func, types::function_type& fnty, Token& location);
+        void add_scope(llvm::IRBuilder<>& b, Token& location);
+        void pop_scope(llvm::IRBuilder<>& b, Token& location);
+        void emit_new_location(llvm::IRBuilder<>& b, Token& location);
+        void add_local_var_decl(llvm::IRBuilder<>& b, llvm::Value* inst, Token& var, bool is_param, int argnum = 0);
+        void add_global_var(llvm::GlobalVariable* var, Token& token);
         void finalize();
     private:
-        vector<llvm::DIScope*> scopes;
-        ankerl::unordered_dense::map<std::string_view, llvm::DIType*> types;
-        ankerl::unordered_dense::map<string, llvm::DIFile*> files;
-        std::unique_ptr<llvm::DIBuilder> builder;
-        llvm::DICompileUnit* CU;
+        vector<llvm::DIScope*> _scopes;
+        ankerl::unordered_dense::map<std::string_view, llvm::DIType*> _types;
+        ankerl::unordered_dense::map<string, llvm::DIFile*> _files;
+        std::unique_ptr<llvm::DIBuilder> _builder;
+        llvm::DICompileUnit* _compile_unit;
 
-        llvm::DIFile* getFile(File& file);
+        llvm::DIFile* get_file(source_file& file);
     };
 }

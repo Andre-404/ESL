@@ -91,7 +91,7 @@ namespace {
     // A function that called(...) or called.method(...) can get to
     struct callee {
         // Null if the function is unknown
-        FunctionType* func;
+        function_type* func;
         // The values of `called` for which the call gets to this function
         type called_value;
         // Methods also get the instance as an argument

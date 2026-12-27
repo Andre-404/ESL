@@ -17,7 +17,7 @@ static std::string_view trimmed(std::string_view s, bool start = true, bool end 
 
 rt_string* rt_string::alloc(uint64_t size) {
     // The size with the terminator has to fit too
-    if (size >= UINT32_MAX) rt_error("String is too long, it has to be under 4 GiB.", +runtimeErrorType::PLAIN, 0, 0, 0);
+    if (size >= UINT32_MAX) rt_error("String is too long, it has to be under 4 GiB.", +rt_error_type::PLAIN, 0, 0, 0);
     return gc::esl_make_gc<rt_string>(size + 1, size);
 }
 
@@ -40,11 +40,11 @@ template<typename F> void rt_string::each_match(rt_string* needle, F fn) {
 }
 
 bool rt_string::compare(rt_string* other) {
-	return _size == other->_size && std::memcmp(get_str(), other->get_str(), _size) == 0;
+    return _size == other->_size && std::memcmp(get_str(), other->get_str(), _size) == 0;
 }
 
 bool rt_string::compare(const string& other) {
-	return _size == other.size() && std::memcmp(get_str(), other.c_str(), _size) == 0;
+    return _size == other.size() && std::memcmp(get_str(), other.c_str(), _size) == 0;
 }
 
 int rt_string::order(rt_string* other) {
@@ -176,12 +176,12 @@ std::optional<double> rt_string::to_number() {
     return num;
 }
 
-rt_string* rt_string::create(std::string_view sv){
+rt_string* rt_string::create(std::string_view sv) {
     auto ptr = alloc(sv.size());
     copy_bytes(ptr->get_str(), sv.data(), sv.size());
     return object::string_interner::get().check_interned(ptr);
 }
 
-uint64_t rt_string::hash::operator()(const rt_string* str) const noexcept{
+uint64_t rt_string::hash::operator()(const rt_string* str) const noexcept {
     return rapidhash(str->get_str(), str->_size);
 }

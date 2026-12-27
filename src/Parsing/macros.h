@@ -2,7 +2,7 @@
 #include <deque>
 #include <map>
 #include <optional>
-#include "../AST/ASTDefs.h"
+#include "../AST/ast-defs.h"
 #include "token-cursor.h"
 
 namespace AST {
@@ -34,12 +34,12 @@ namespace AST {
         // Token indices in topological order of the moves that consume no argument
         vector<int> _order;
     public:
-        match_pattern(vector<Token> tokens, errorHandler::ErrorHandler& errors);
+        match_pattern(vector<Token> tokens, error_handling::error_handler& errors);
 
         const vector<Token>& tokens() const { return _tokens; }
         // Matches the arguments of a call, empty if they don't fit the pattern
         std::optional<meta_vars> match(std::span<const Token> args, const macro_table& macros,
-            errorHandler::ErrorHandler& errors) const;
+            error_handling::error_handler& errors) const;
     };
 
     struct macro {
@@ -52,9 +52,9 @@ namespace AST {
 
         // Expands a call with the first rule that matches args
         ast_node_ptr expand(std::span<const Token> args, const Token& caller, const macro_table& macros,
-            errorHandler::ErrorHandler& errors) const;
+            error_handling::error_handler& errors) const;
     };
 
     // Parses a macro definition, from after 'addMacro'
-    void define_macro(token_cursor& cursor, macro_table& macros, errorHandler::ErrorHandler& errors);
+    void define_macro(token_cursor& cursor, macro_table& macros, error_handling::error_handler& errors);
 }

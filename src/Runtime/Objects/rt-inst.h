@@ -9,18 +9,18 @@ namespace object {
     using name_field_map = int (*)(Value);
 
     // Never created at runtime, only emitted by the compiler.
-    // Compiler appends the method array directly behind the class and
+    // compiler appends the method array directly behind the class and
     // tags those closures as objects, and mask_addr reserves the low 4 bits of a Value for the
     // type tag, so anything taggable must be 16 byte aligned. Without this the array starts at offset
     // 40 and every other method gets a corrupted tag.
-    struct alignas(16) comp_class{
-        uint16_t methodArrLen;
-        uint16_t fieldsArrLen;
-        uint32_t classHierarchyStart;
-        uint32_t classHierarchyEnd;
+    struct alignas(16) comp_class {
+        uint16_t method_arr_len;
+        uint16_t fields_arr_len;
+        uint32_t class_hierarchy_start;
+        uint32_t class_hierarchy_end;
         const char* name;
-        name_field_map getMethod;
-        name_field_map getField;
+        name_field_map get_method;
+        name_field_map get_field;
 
         // Element of the method array, same as bridge_ty::rt_closure_aligned
         struct alignas(16) method_slot { rt_closure fn; };
@@ -42,11 +42,11 @@ namespace object {
         // Copies the fields one by one, they can hold references with a stale color
         explicit rt_inst(rt_inst* other);
 
-        std::span<Value> get_fields() { return { (Value*)(this+1), _klass->fieldsArrLen }; }
+        std::span<Value> get_fields() { return { (Value*)(this + 1), _klass->fields_arr_len }; }
         comp_class* get_class() { return _klass; }
         // Same as ESL's instanceof
         bool instance_of(comp_class* klass) {
-            return _klass->classHierarchyStart >= klass->classHierarchyStart && _klass->classHierarchyEnd <= klass->classHierarchyEnd;
+            return _klass->class_hierarchy_start >= klass->class_hierarchy_start && _klass->class_hierarchy_end <= klass->class_hierarchy_end;
         }
 
         // Both return nullptr if the class doesn't have it. Private members are named priv.<name>

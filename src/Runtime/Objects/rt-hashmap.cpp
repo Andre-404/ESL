@@ -13,7 +13,7 @@ static uint32_t cap_for(uint32_t entries) {
     uint64_t min = (uint64_t(entries) * 8 + 6) / 7;
     return std::bit_ceil(std::max<uint64_t>(min, group_sz));
 }
-static uint64_t hash_key(rt_string* key) { return rt_string::hash{}(key); }
+static uint64_t hash_key(rt_string* key) { return rt_string::hash {}(key); }
 static void barrier_item(rt_arr_store* store, Value key, Value val) {
     gc::write_b(decode_obj(key));
     if (is_obj(val)) gc::write_b(decode_obj(val));

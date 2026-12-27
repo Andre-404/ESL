@@ -19,13 +19,13 @@ namespace object {
         // LLVM code fills env
         static constexpr bool needs_zeroing = false;
 
-        rt_closure(byte arity, byte env_cnt, compiled_fn f, char* name) 
+        rt_closure(byte arity, byte env_cnt, compiled_fn f, char* name)
             : rt_obj(tag), _arity(arity), _env_cnt(env_cnt), _func(f), _name(name) {
-                if (_env_cnt > 0) memset(get_env().data(), 0, env_cnt*sizeof(Value));
+                if (_env_cnt > 0) memset(get_env().data(), 0, env_cnt * sizeof(Value));
             }
 
-        std::span<Value> get_env() { return {reinterpret_cast<Value *>(this + 1), _env_cnt }; }
-        
+        std::span<Value> get_env() { return { reinterpret_cast<Value*>(this + 1), _env_cnt }; }
+
         char* name() { return _name; }
         byte arity() { return _arity; }
         compiled_fn fn() { return _func; }

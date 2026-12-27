@@ -3,9 +3,9 @@
 
 using namespace AST;
 using std::make_unique;
-using enum TokenType;
+using enum token_type;
 
-static precedence infix_precedence(TokenType type) {
+static precedence infix_precedence(token_type type) {
     switch (type) {
         case EQUAL:
         case PLUS_EQUAL:
@@ -127,16 +127,16 @@ ast_node_ptr parser::parse_infix(ast_node_ptr left, const Token& op) {
 ast_node_ptr parser::parse_meta_var(const Token& dollar) {
     if (!_meta_vars) throw error(dollar, "Unexpected '$' found outside of macro transcriber.");
     const Token& name = consume(IDENTIFIER, "Expected identifier after '$'.");
-    auto uses = _meta_vars->expr_uses.find(name.getLexeme());
+    auto uses = _meta_vars->expr_uses.find(name.get_lexeme());
     if (uses == _meta_vars->expr_uses.end() || uses->second.empty())
-        throw error(name, fmt::format("Meta variable {} doesn't appear in matcher pattern.", name.getLexeme()));
+        throw error(name, fmt::format("Meta variable {} doesn't appear in matcher pattern.", name.get_lexeme()));
     vector<Token> value = std::move(uses->second.front());
     uses->second.pop_front();
     // Every use gets its own nodes. Errors in the value were reported when it was matched
     return parser(value, _macros, nullptr).expression();
 }
 
-vector<ast_node_ptr> parser::parse_expr_list(TokenType close, string_view msg) {
+vector<ast_node_ptr> parser::parse_expr_list(token_type close, string_view msg) {
     vector<ast_node_ptr> exprs;
     if (!check(close)) {
         do exprs.push_back(expression());
@@ -189,7 +189,7 @@ std::optional<qualified_name> parser::parse_class_name(precedence min) {
 }
 
 // Operator of a compound assignment, e.g. + for +=
-static TokenType compound_op(TokenType type) {
+static token_type compound_op(token_type type) {
     switch (type) {
         case PLUS_EQUAL: return PLUS;
         case MINUS_EQUAL: return MINUS;
@@ -242,7 +242,7 @@ ast_node_ptr parser::parse_module_access(const ast_node_ptr& left, const Token& 
 ast_node_ptr parser::parse_macro_call(const ast_node_ptr& left, const Token& bang) {
     auto name = as_identifier(left);
     if (!name) throw error(bang, "Expected macro name to be an identifier.");
-    if (!_macros.contains(name->getLexeme())) throw error(*name, "Invoked macro isn't defined");
+    if (!_macros.contains(name->get_lexeme())) throw error(*name, "Invoked macro isn't defined");
     return make_unique<macro_expr>(*name, token_tree());
 }
 

@@ -7,5 +7,5 @@ namespace CFG {
     // Without the quotes, and with escapes replaced
     string string_value(const Token& token);
     // For a null that isn't in the source, like the value of `let a;`
-    exprPtr nil_literal();
+    expr_ptr nil_literal();
 }

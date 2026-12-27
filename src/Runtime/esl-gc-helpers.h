@@ -3,7 +3,6 @@
 #include "ConcurrentGC/platform-specific.h"
 #include "value.h"
 
-
 namespace gc {
     // Every non reference is below this and every reference of either color at or above it
     constexpr int64_t ref_floor = tag_obj;

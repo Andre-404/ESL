@@ -65,11 +65,11 @@ namespace gc {
     void obj_trace(managed* m, function_ref<void(managed*)> cb) {
         auto obj = reinterpret_cast<object::rt_obj*>(m);
         switch (obj->type()) {
-            case rt_type::ARRAY: ((rt_arr *)obj)->gc_trace(cb); break;
-            case rt_type::ARRAY_STORAGE_HEADER: ((rt_arr_store *)obj)->gc_trace(cb); break;
-            case rt_type::CLOSURE: ((rt_closure *)obj)->gc_trace(cb); break;
-            case rt_type::INSTANCE: ((rt_inst *)obj)->gc_trace(cb); break;
-            case rt_type::HASH_MAP: ((rt_hashmap *)obj)->gc_trace(cb); break;
+            case rt_type::ARRAY: ((rt_arr*)obj)->gc_trace(cb); break;
+            case rt_type::ARRAY_STORAGE_HEADER: ((rt_arr_store*)obj)->gc_trace(cb); break;
+            case rt_type::CLOSURE: ((rt_closure*)obj)->gc_trace(cb); break;
+            case rt_type::INSTANCE: ((rt_inst*)obj)->gc_trace(cb); break;
+            case rt_type::HASH_MAP: ((rt_hashmap*)obj)->gc_trace(cb); break;
             default: assert(false && "nontraceable objects should never get to here");
         }
     }

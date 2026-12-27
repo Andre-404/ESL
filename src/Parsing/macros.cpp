@@ -1,6 +1,6 @@
 #include "macros.h"
 #include "parser.h"
-#include "../ErrorHandling/errorHandler.h"
+#include "../ErrorHandling/error-handler.h"
 #include "../Includes/fmt/format.h"
 #include <algorithm>
 #include <queue>
@@ -8,7 +8,7 @@
 #include <unordered_set>
 
 using namespace AST;
-using enum TokenType;
+using enum token_type;
 
 // The ';' that ends an expression, placed at its last token for error messages
 static Token end_token(const Token& last) {
@@ -20,7 +20,7 @@ static Token end_token(const Token& last) {
 #pragma region Matching
 
 // Checks the loops and meta variables of the pattern
-match_pattern::match_pattern(vector<Token> tokens, errorHandler::ErrorHandler& errors)
+match_pattern::match_pattern(vector<Token> tokens, error_handling::error_handler& errors)
     : _tokens(std::move(tokens)), _kinds(_tokens.size(), token_kind::neutral), _jumps(_tokens.size(), -1) {
     const int size = _tokens.size();
     auto check = [&](int i, auto... types) { return i < size && ((_tokens[i].type == types) || ...); };
@@ -43,7 +43,7 @@ match_pattern::match_pattern(vector<Token> tokens, errorHandler::ErrorHandler& e
     for (int i = 0; i < size; i++) {
         if (check(i, DOLLAR)) {
             if (check(i + 1, IDENTIFIER)) {
-                if (!variables.insert(_tokens[i + 1].getLexeme()).second)
+                if (!variables.insert(_tokens[i + 1].get_lexeme()).second)
                     throw report(&errors, _tokens[i + 1], "Meta variable should only appear once in matcher expression.");
                 i += 2;
                 if (!check(i, COLON)) throw report(&errors, _tokens[i], "Expected ':' after meta variable.");
@@ -102,7 +102,7 @@ match_pattern::match_pattern(vector<Token> tokens, errorHandler::ErrorHandler& e
 }
 
 std::optional<meta_vars> match_pattern::match(std::span<const Token> args, const macro_table& macros,
-    errorHandler::ErrorHandler& errors) const {
+    error_handling::error_handler& errors) const {
     const int arg_cnt = args.size(), token_cnt = _tokens.size();
 
     // For each argument, the ends of the expressions that start there
@@ -180,7 +180,7 @@ std::optional<meta_vars> match_pattern::match(std::span<const Token> args, const
     step from;
     for (const step& to : path | std::views::reverse) {
         auto bind = [&](auto& table, vector<Token> value) {
-            auto& var = table[_tokens[from.token + 1].getLexeme()];
+            auto& var = table[_tokens[from.token + 1].get_lexeme()];
             var.values[loop_indices] = std::move(value);
             var.loop_depth = loop_indices.size();
         };
@@ -212,10 +212,10 @@ namespace {
     class transcriber {
         const vector<Token>& _body;
         meta_vars& _vars;
-        errorHandler::ErrorHandler& _errors;
+        error_handling::error_handler& _errors;
         vector<int> _loop_indices;
     public:
-        transcriber(const vector<Token>& body, meta_vars& vars, errorHandler::ErrorHandler& errors)
+        transcriber(const vector<Token>& body, meta_vars& vars, error_handling::error_handler& errors)
             : _body(body), _vars(vars), _errors(errors) {}
 
         // Unrolls loops and replaces token tree variables in [begin, end), the parser replaces expr variables
@@ -247,7 +247,7 @@ namespace {
                 else if (check(i + 1, IDENTIFIER)) {
                     const Token& dollar = _body[i];
                     const Token& token = _body[++i];
-                    string name = token.getLexeme();
+                    string name = token.get_lexeme();
                     if (auto tree = _vars.token_trees.find(name); tree != _vars.token_trees.end()) {
                         if (auto value = value_of(tree->second, token)) append(*value);
                     }
@@ -297,7 +297,7 @@ namespace {
 }
 
 ast_node_ptr macro::expand(std::span<const Token> args, const Token& caller, const macro_table& macros,
-    errorHandler::ErrorHandler& errors) const {
+    error_handling::error_handler& errors) const {
     for (auto& [pattern, body] : rules) {
         auto vars = pattern.match(args, macros, errors);
         if (!vars) continue;
@@ -319,12 +319,12 @@ ast_node_ptr macro::expand(std::span<const Token> args, const Token& caller, con
 #pragma endregion
 
 // addMacro! name { (pattern) => { body }; ... }
-void AST::define_macro(token_cursor& cursor, macro_table& macros, errorHandler::ErrorHandler& errors) {
+void AST::define_macro(token_cursor& cursor, macro_table& macros, error_handling::error_handler& errors) {
     cursor.consume(BANG, "Expected '!' after 'addMacro' token.");
     const Token& name = cursor.consume(IDENTIFIER, "Expected macro name to be an identifier.");
     cursor.consume(LEFT_BRACE, "Expected '{' initiating macro definition.");
 
-    auto& rules = macros.insert_or_assign(name.getLexeme(), macro { name }).first->second.rules;
+    auto& rules = macros.insert_or_assign(name.get_lexeme(), macro { name }).first->second.rules;
     while (!cursor.at_end() && !cursor.check(RIGHT_BRACE)) {
         match_pattern pattern(cursor.token_tree(), errors);
         cursor.consume(ARROW, "Expected '=>' after matcher expression.");

@@ -44,7 +44,7 @@ rt_string* rt_buffer::to_string(uint32_t from, uint32_t to) {
 }
 
 rt_buffer* rt_buffer::create(std::span<const byte> bytes) {
-    if (bytes.size() > UINT32_MAX) rt_error("Buffer is too long, it has to be under 4 GiB.", +runtimeErrorType::PLAIN, 0, 0, 0);
+    if (bytes.size() > UINT32_MAX) rt_error("Buffer is too long, it has to be under 4 GiB.", +rt_error_type::PLAIN, 0, 0, 0);
     auto buf = gc::esl_make_gc<rt_buffer>(bytes.size(), uint32_t(bytes.size()));
     copy_bytes((char*)buf->get_data().data(), (const char*)bytes.data(), bytes.size());
     return buf;

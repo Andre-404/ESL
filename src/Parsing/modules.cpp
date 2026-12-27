@@ -1,7 +1,7 @@
 #include "modules.h"
 #include "macro-expander.h"
 #include "parser.h"
-#include "../ErrorHandling/errorHandler.h"
+#include "../ErrorHandling/error-handler.h"
 #include "../Includes/fmt/format.h"
 #include "../Preprocessing/scanner.h"
 #include <algorithm>
@@ -10,7 +10,7 @@
 #include <iterator>
 
 using namespace AST;
-using enum TokenType;
+using enum token_type;
 namespace fs = std::filesystem;
 
 static string read_file(const fs::path& path) {
@@ -20,7 +20,7 @@ static string read_file(const fs::path& path) {
 
 namespace {
     class module_loader {
-        errorHandler::ErrorHandler& _errors;
+        error_handling::error_handler& _errors;
         fs::path _root;
         // In the order they finished parsing
         vector<ast_module_ptr> _modules;
@@ -36,10 +36,10 @@ namespace {
             bool is_from = p.previous().type == FROM;
             Token last = p.consume(IDENTIFIER, "Expected a module name.");
             Token name_token = last;
-            string name = last.getLexeme();
+            string name = last.get_lexeme();
             while (p.match(DOT)) {
                 last = p.consume(IDENTIFIER, "Expected a module name after '.'.");
-                name += "." + last.getLexeme();
+                name += "." + last.get_lexeme();
             }
             name_token.str.end = last.str.end;
 
@@ -57,7 +57,7 @@ namespace {
             const ast_module& imported = import_module(name, name_token);
             p.consume(SEMICOLON, "Expected ';' after import.");
             if (!is_from) {
-                auto [it, is_new] = module.aliases.try_emplace(alias.getLexeme(), &imported);
+                auto [it, is_new] = module.aliases.try_emplace(alias.get_lexeme(), &imported);
                 if (!is_new)
                     p.error(alias, fmt::format("Alias '{}' already refers to module '{}'.", it->first, it->second->name));
                 return;
@@ -75,12 +75,12 @@ namespace {
                 );
             };
             if (symbols.empty()) {
-                for (auto decl : imported.exports) bind_name(decl->get_name().getLexeme(), name_token);
+                for (auto decl : imported.exports) bind_name(decl->get_name().get_lexeme(), name_token);
             }
             for (Token& symbol : symbols) {
                 if (std::ranges::any_of(imported.exports, [&](auto decl) { return decl->get_name().equals(symbol); }))
-                    bind_name(symbol.getLexeme(), symbol);
-                else p.error(symbol, fmt::format("Module '{}' doesn't export '{}'.", name, symbol.getLexeme()));
+                    bind_name(symbol.get_lexeme(), symbol);
+                else p.error(symbol, fmt::format("Module '{}' doesn't export '{}'.", name, symbol.get_lexeme()));
             }
         }
 
@@ -100,9 +100,9 @@ namespace {
 
         const ast_module& parse_module(const string& name, const fs::path& path) {
             _by_name[name] = nullptr;
-            File* file = new File {
+            source_file* file = new source_file {
                 .name = path.stem().string(),
-                .sourceFile = read_file(path),
+                .source = read_file(path),
                 .path = path.parent_path().generic_string()
             };
             auto module = std::make_unique<ast_module>(file, name);
@@ -125,12 +125,12 @@ namespace {
             return *(_by_name[name] = _modules.back().get());
         }
     public:
-        explicit module_loader(errorHandler::ErrorHandler& errors) : _errors(errors) {}
+        explicit module_loader(error_handling::error_handler& errors) : _errors(errors) {}
 
         vector<ast_module_ptr> load(const string& entry_path) {
             fs::path path = fs::absolute(entry_path).lexically_normal();
             if (path.extension() != ".esl" || !fs::is_regular_file(path))
-                _errors.reportUnrecoverableError(fmt::format("Couldn't find {}.esl", path.stem().string()));
+                _errors.report_unrecoverable_error(fmt::format("Couldn't find {}.esl", path.stem().string()));
             _root = path.parent_path();
             parse_module(path.stem().string(), path);
             return std::move(_modules);
@@ -138,6 +138,6 @@ namespace {
     };
 }
 
-vector<ast_module_ptr> AST::parse_modules(const string& entry_path, errorHandler::ErrorHandler& errors) {
+vector<ast_module_ptr> AST::parse_modules(const string& entry_path, error_handling::error_handler& errors) {
     return module_loader(errors).load(entry_path);
 }

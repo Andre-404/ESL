@@ -1,10 +1,10 @@
 #pragma once
-#include "../../../AST/ASTDefs.h"
+#include "../../../AST/ast-defs.h"
 
-namespace errorHandler {
-    class ErrorHandler;
+namespace error_handling {
+    class error_handler;
 }
 
 namespace AST {
-    void verify(vector<ast_module_ptr>& modules, errorHandler::ErrorHandler& errors);
+    void verify(vector<ast_module_ptr>& modules, error_handling::error_handler& errors);
 }

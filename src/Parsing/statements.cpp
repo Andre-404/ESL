@@ -2,7 +2,7 @@
 
 using namespace AST;
 using std::make_unique;
-using enum TokenType;
+using enum token_type;
 
 #pragma region Declarations
 

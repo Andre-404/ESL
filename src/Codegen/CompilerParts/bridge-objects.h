@@ -20,7 +20,7 @@ enum class bridge_ty : uint8_t {
     comp_class,
     _count
 };
-constexpr size_t operator+ (bridge_ty const t) { return static_cast<size_t>(t); }
+constexpr size_t operator+(bridge_ty const t) { return static_cast<size_t>(t); }
 
 // What a field holds as far as the collector is concerned. Anything but plain is a reference slot
 // (see Runtime/ConcurrentGC/ref-slot.h), which jitted code only ever accesses through the
@@ -91,7 +91,7 @@ protected:
     // Element `idx` of the flexible array member that starts right behind layout `ty`
     // Very common in ESL object layouts (instances, arr storage headers, strings, in the future hashmaps)
     field_ref trailing(bridge_ty ty, llvm::Type* elem, llvm::Value* idx, const char* name,
-                       slot_kind kind = slot_kind::plain) const;
+        slot_kind kind = slot_kind::plain) const;
 public:
     rt_ref() = default;
 
@@ -111,21 +111,21 @@ public:
     field_ref type_id() const;  // gc::managed::_type_id
 };
 
-// NaN-box masks for a tagged object type: {expected, mask, useNEQ}
+// NaN-box masks for a tagged object type: {expected, mask, use_neq}
 std::tuple<uint64_t, uint64_t, bool> obj_type_masks(object::rt_type tag);
 
-class RtArrStore;
-class RtClosure;
-class CompClass;
+class rt_arr_store_ref;
+class rt_closure_ref;
+class comp_class_ref;
 
 // object::rt_string — header, _size, string that trails after header
-class RtString : public gc_obj_ref {
+class rt_string_ref : public gc_obj_ref {
 public:
     static constexpr object::rt_type tag = object::rt_string::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_string;
     using gc_obj_ref::gc_obj_ref;
 
-    static RtString from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
+    static rt_string_ref from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
     llvm::Value* to_val() const { return encode(tag); }
 
     field_ref sz() const;
@@ -135,28 +135,28 @@ public:
 };
 
 // object::rt_arr — header, _size, _storage
-class RtArr : public gc_obj_ref {
+class rt_arr_ref : public gc_obj_ref {
 public:
     static constexpr object::rt_type tag = object::rt_arr::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_arr;
     using gc_obj_ref::gc_obj_ref;
 
-    static RtArr from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
+    static rt_arr_ref from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
     llvm::Value* to_val() const { return encode(tag); }
 
     field_ref size() const;
     field_ref storage_ref() const;  // the slot itself, for stores
-    RtArrStore storage() const;     // loads it and hands back the handle
+    rt_arr_store_ref storage() const;     // loads it and hands back the handle
 };
 
 // object::rt_arr_store — header, _contains_obj, _capacity, then the Values
-class RtArrStore : public gc_obj_ref {
+class rt_arr_store_ref : public gc_obj_ref {
 public:
     static constexpr object::rt_type tag = object::rt_arr_store::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_arr_store;
     using gc_obj_ref::gc_obj_ref;
 
-    static RtArrStore from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
+    static rt_arr_store_ref from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
     llvm::Value* to_val() const { return encode(tag); }
 
     field_ref contains_obj() const;  // atomic, acquire/release
@@ -171,13 +171,13 @@ public:
 };
 
 // object::rt_closure — header, _arity, _env_cnt, _func, _name, then the captured env
-class RtClosure : public gc_obj_ref {
+class rt_closure_ref : public gc_obj_ref {
 public:
     static constexpr object::rt_type tag = object::rt_closure::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_closure;
     using gc_obj_ref::gc_obj_ref;
 
-    static RtClosure from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
+    static rt_closure_ref from_raw(runtime_bridge& br, llvm::Value* raw) { return { br, raw }; }
     llvm::Value* to_val() const { return encode(tag); }
 
     field_ref arity() const;
@@ -188,24 +188,24 @@ public:
     field_ref env(unsigned idx) const;
 
     static llvm::Constant* const_build(runtime_bridge& br, uint8_t arity, uint8_t env_cnt,
-                                       llvm::Constant* fn, llvm::Constant* name);
+        llvm::Constant* fn, llvm::Constant* name);
     // The 16-byte aligned form used for the method array behind a class
     static llvm::Constant* const_build_aligned(runtime_bridge& br, uint8_t arity, uint8_t env_cnt,
-                                               llvm::Constant* fn, llvm::Constant* name);
+        llvm::Constant* fn, llvm::Constant* name);
 };
 
 // object::rt_inst — header, _klass, then the fields
-class RtInst : public gc_obj_ref {
+class rt_inst_ref : public gc_obj_ref {
 public:
     static constexpr object::rt_type tag = object::rt_inst::tag;
     static constexpr bridge_ty layout = bridge_ty::rt_inst;
     using gc_obj_ref::gc_obj_ref;
 
-    static RtInst from_raw(runtime_bridge& br, llvm::Value* raw) { return RtInst(br, raw); }
+    static rt_inst_ref from_raw(runtime_bridge& br, llvm::Value* raw) { return rt_inst_ref(br, raw); }
     llvm::Value* to_val() const { return encode(tag); }
 
     field_ref klass_ref() const;  // the slot itself
-    CompClass klass() const;      // loads it and hands back the handle
+    comp_class_ref klass() const;      // loads it and hands back the handle
     // kind can only be val or non_ref_val
     field_ref fields(llvm::Value* idx, slot_kind kind = slot_kind::val) const;
     field_ref fields(unsigned idx, slot_kind kind = slot_kind::val) const;
@@ -213,12 +213,12 @@ public:
 
 // object::comp_class — compiler-emitted, the method array (each closure aligned to 16 bytes)
 // sits directly behind it, which is why comp_class is alignas(16).
-class CompClass : public rt_ref {
+class comp_class_ref : public rt_ref {
 public:
     static constexpr bridge_ty layout = bridge_ty::comp_class;
     using rt_ref::rt_ref;
 
-    static CompClass from_raw(runtime_bridge& br, llvm::Value* raw) { return CompClass(br, raw); }
+    static comp_class_ref from_raw(runtime_bridge& br, llvm::Value* raw) { return comp_class_ref(br, raw); }
 
     field_ref method_arr_len() const;
     field_ref fields_arr_len() const;
@@ -228,12 +228,12 @@ public:
     field_ref get_method_fn() const;
     field_ref get_field_fn() const;
 
-    RtClosure method(llvm::Value* idx) const;
+    rt_closure_ref method(llvm::Value* idx) const;
 
     // The name -> index lookups the class carries
     llvm::Value* lookup_field(llvm::Constant* field_name) const;
     llvm::Value* lookup_method(llvm::Constant* field_name) const;
-    // Signature of getField/getMethod: int(rt_string*)
+    // Signature of get_field/get_method: int(rt_string*)
     static llvm::FunctionType* lookup_fn_ty(runtime_bridge& br);
 
     static llvm::Constant* const_build(

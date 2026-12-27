@@ -1,6 +1,6 @@
 #pragma once
 #include <concepts>
-#include "ASTDefs.h"
+#include "ast-defs.h"
 
 namespace AST {
     // Visits a whole tree, a pass overrides the visits of the nodes it handles

@@ -15,7 +15,7 @@ namespace object {
 
         explicit rt_arr_store(uint32_t cap, uint32_t zero_start);
 
-        std::span<Value> get_data() { return { (Value*)((this+1)), _capacity }; }
+        std::span<Value> get_data() { return { (Value*)((this + 1)), _capacity }; }
         void set_has_obj() {
             std::atomic_ref<byte> { _contains_obj }.store(1, std::memory_order_release);
         }

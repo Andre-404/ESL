@@ -1,9 +1,9 @@
 #include "scanner.h"
-#include "../ErrorHandling/errorHandler.h"
+#include "../ErrorHandling/error-handler.h"
 
-using enum TokenType;
+using enum token_type;
 
-static const unordered_map<string_view, TokenType> keyword_types = {
+static const unordered_map<string_view, token_type> keyword_types = {
     {"and", AND},
     {"break", BREAK},
     {"class", CLASS},
@@ -42,9 +42,9 @@ static const unordered_map<string_view, TokenType> keyword_types = {
 
 namespace {
     class scanner {
-        File* _file;
-        errorHandler::ErrorHandler& _errors;
-        string_view _src = _file->sourceFile;
+        source_file* _file;
+        error_handling::error_handler& _errors;
+        string_view _src = _file->source;
         size_t _start = 0, _current = 0;
 
         unsigned char peek(int ahead = 0) { return _current + ahead < _src.size() ? _src[_current + ahead] : '\0'; }
@@ -60,10 +60,10 @@ namespace {
             return pos != string_view::npos;
         }
 
-        Token make_token(TokenType type) { return Token(Span(_start, _current, _file), type); }
+        Token make_token(token_type type) { return Token(source_span(_start, _current, _file), type); }
         // Reports msg at the first 'length' characters of the token
         Token error_token(string_view msg, int length) {
-            _errors.reportError(msg, Token(Span(_start, _start + length, _file), ERROR));
+            _errors.report_error(msg, Token(source_span(_start, _start + length, _file), ERROR));
             return make_token(ERROR);
         }
 
@@ -121,7 +121,7 @@ namespace {
             return error_token("Unexpected character.", _current - _start);
         }
     public:
-        scanner(File* file, errorHandler::ErrorHandler& errors) : _file(file), _errors(errors) {}
+        scanner(source_file* file, error_handling::error_handler& errors) : _file(file), _errors(errors) {}
 
         vector<Token> tokenize() {
             vector<Token> tokens;
@@ -141,4 +141,4 @@ namespace {
     };
 }
 
-vector<Token> tokenize(File* file, errorHandler::ErrorHandler& errors) { return scanner(file, errors).tokenize(); }
+vector<Token> tokenize(source_file* file, error_handling::error_handler& errors) { return scanner(file, errors).tokenize(); }

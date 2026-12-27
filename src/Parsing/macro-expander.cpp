@@ -9,12 +9,12 @@ namespace {
         static constexpr int recursion_limit = 128;
 
         const macro_table& _macros;
-        errorHandler::ErrorHandler& _errors;
+        error_handling::error_handler& _errors;
         int _depth = 0;
         // Set by a visited macro call, takes the call's place in the tree
         ast_node_ptr _expansion;
     public:
-        macro_expander(const macro_table& macros, errorHandler::ErrorHandler& errors) : _macros(macros), _errors(errors) {}
+        macro_expander(const macro_table& macros, error_handling::error_handler& errors) : _macros(macros), _errors(errors) {}
 
         void child(ast_node_ptr& node) override {
             ast_walker::child(node);
@@ -27,7 +27,7 @@ namespace {
                 throw parse_error { .macro_limit_reached = true };
             }
             try {
-                auto& macro = _macros.at(expr.macro_name.getLexeme());
+                auto& macro = _macros.at(expr.macro_name.get_lexeme());
                 ast_node_ptr expansion = macro.expand(expr.args, expr.macro_name, _macros, _errors);
                 child(expansion);
                 _expansion = std::move(expansion);
@@ -47,7 +47,7 @@ namespace {
     };
 }
 
-void AST::expand_macros(ast_module& module, const macro_table& macros, errorHandler::ErrorHandler& errors) {
+void AST::expand_macros(ast_module& module, const macro_table& macros, error_handling::error_handler& errors) {
     for (auto& stmt : module.stmts) {
         try {
             macro_expander(macros, errors).child(stmt);

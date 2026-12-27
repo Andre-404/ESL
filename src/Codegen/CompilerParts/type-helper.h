@@ -3,10 +3,9 @@
 #include "../../Includes/unorderedDense.h"
 #include "../../TypedAST/types.h"
 #include "../../Runtime/value.h"
-#include "RuntimeBridge.h"
+#include "runtime-bridge.h"
 
-
-class TypeHelper {
+class type_helper {
     template<class T, class K>
     using ankerl_map = ankerl::unordered_dense::map<T, K>;
 
@@ -14,7 +13,7 @@ class TypeHelper {
     runtime_bridge& _bridge;
 
     vector<llvm::Attribute> _func_attrs;
-    ankerl_map<const types::FunctionType*, llvm::Function*> _functions;
+    ankerl_map<const types::function_type*, llvm::Function*> _functions;
 
     struct method {
         // Checks the class of `this`, then calls the method
@@ -22,34 +21,34 @@ class TypeHelper {
         // Points to checked
         llvm::Constant* closure;
     };
-    ankerl_map<const types::FunctionType*, method> _methods;
+    ankerl_map<const types::function_type*, method> _methods;
 public:
-    TypeHelper(llvm::IRBuilder<>& b, runtime_bridge& bridge);
-    llvm::Value* ESLValTo(llvm::Value* val, llvm::Type* ty) const;
-    llvm::Constant* ESLConstTo(llvm::Constant* constant, llvm::Type* ty) const;
-    llvm::Value* CastToESLVal(llvm::Value* val) const;
-    llvm::Constant* ConstCastToESLVal(llvm::Constant* constant) const;
-    llvm::Type* getESLValType() const;
+    type_helper(llvm::IRBuilder<>& b, runtime_bridge& bridge);
+    llvm::Value* esl_val_to(llvm::Value* val, llvm::Type* ty) const;
+    llvm::Constant* esl_const_to(llvm::Constant* constant, llvm::Type* ty) const;
+    llvm::Value* cast_to_esl_val(llvm::Value* val) const;
+    llvm::Constant* const_cast_to_esl_val(llvm::Constant* constant) const;
+    llvm::Type* get_esl_val_type() const;
 
     // Functions
-    llvm::FunctionType* getFuncType(int argCount) const;
+    llvm::FunctionType* get_func_type(int arg_count) const;
     void set_fn_attrs(llvm::Function* fn) const;
     // Declares the function on first use
-    llvm::Function* function(const types::FunctionType& ty);
+    llvm::Function* function(const types::function_type& ty);
     // Function that its closures point to, for methods the one that checks `this`
-    llvm::Function* closure_entry(const types::FunctionType& ty);
-    void add_method(const types::FunctionType& ty, llvm::Function* checked, llvm::Constant* closure);
-    llvm::Constant* method_closure(const types::FunctionType& ty) const { return _methods.at(&ty).closure; }
+    llvm::Function* closure_entry(const types::function_type& ty);
+    void add_method(const types::function_type& ty, llvm::Function* checked, llvm::Constant* closure);
+    llvm::Constant* method_closure(const types::function_type& ty) const { return _methods.at(&ty).closure; }
 
     // For objects use obj_type_masks(rt_type) from bridge-objects.h, which lives next to
     // the tag definitions.
-    static std::tuple<uint64_t, uint64_t, bool> getNumberTypeMasks(){
+    static std::tuple<uint64_t, uint64_t, bool> get_number_type_masks() {
         return { mask_qnan, mask_qnan, true };
     }
-    static std::tuple<uint64_t, uint64_t, bool> getBoolTypeMasks(){
+    static std::tuple<uint64_t, uint64_t, bool> get_bool_type_masks() {
         return { tag_bool, mask_tag, false };
     }
-    static std::tuple<uint64_t, uint64_t, bool> getNullTypeMasks(){
+    static std::tuple<uint64_t, uint64_t, bool> get_null_type_masks() {
         return { val_null, val_null, false };
     }
 };

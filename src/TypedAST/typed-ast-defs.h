@@ -1,6 +1,6 @@
 #pragma once
 #include "types.h"
-#include "../AST/ASTDebugInfo.h"
+#include "../AST/ast-debug-info.h"
 #include <variant>
 #include <utility>
 
@@ -8,19 +8,19 @@
 // Lowers some operations to make codegen easier(eg. for loops are transformed into while loops)
 // Creates connections between variables reads/stores and variable declarations
 
-namespace llvm{
-    class Value;
+namespace llvm {
+    struct Value;
 }
 
-namespace CFG{
+namespace CFG {
     using std::shared_ptr;
-    enum class NodeType{
+    enum class node_type {
         VAR_DECL,
         VAR_STORE,
         VAR_READ,
         VAR_NATIVE_READ,
 
-        ARITHEMTIC,
+        ARITHMETIC,
         COMPARISON, // Includes && and ||
         INSTANCEOF,
         UNARY,
@@ -58,213 +58,178 @@ namespace CFG{
         // Misc
         BLOCK_EDGE
     };
-    class VarDecl;
-    class VarRead;
-    class VarStore;
-    class VarReadNative;
-    class ArithmeticExpr;
-    class ComparisonExpr;
-    class InstanceofExpr;
-    class UnaryExpr;
-    class LiteralExpr;
-    class HashmapExpr;
-    class ArrayExpr;
-    class CollectionGet;
-    class CollectionSet;
-    class ConditionalExpr;
-    class CallExpr;
-    class InvokeExpr;
-    class NewExpr;
-    class SpawnStmt;
-    class CreateClosureExpr;
-    class FuncDecl;
-    class ExprStmt;
-    class ReturnStmt;
-    class UncondJump;
-    class IfStmt;
-    class WhileStmt;
-    class SwitchStmt;
-    class ClassDecl;
-    class InstGet;
-    class InstSet;
-    class ScopeEdge;
 
-    class CFGVisitor{
+    struct var_decl;
+    struct var_read;
+    struct var_store;
+    struct var_read_native;
+    struct arithmetic_expr;
+    struct comparison_expr;
+    struct instanceof_expr;
+    struct unary_expr;
+    struct literal_expr;
+    struct hashmap_expr;
+    struct array_expr;
+    struct collection_get;
+    struct collection_set;
+    struct conditional_expr;
+    struct call_expr;
+    struct invoke_expr;
+    struct new_expr;
+    struct spawn_stmt;
+    struct create_closure_expr;
+    struct func_decl;
+    struct expr_stmt;
+    struct return_stmt;
+    struct uncond_jump;
+    struct if_stmt;
+    struct while_stmt;
+    struct switch_stmt;
+    struct class_decl;
+    struct inst_get;
+    struct inst_set;
+    struct scope_edge;
+
+    class visitor {
     public:
-        virtual ~CFGVisitor() = default;
+        virtual ~visitor() = default;
 
-        virtual void visitVarDecl(VarDecl* decl) = 0;
-        virtual void visitVarRead(VarRead* expr) = 0;
-        virtual void visitVarStore(VarStore* expr) = 0;
-        virtual void visitVarReadNative(VarReadNative* expr) = 0;
-        virtual void visitArithmeticExpr(ArithmeticExpr* expr) = 0;
-        virtual void visitComparisonExpr(ComparisonExpr* expr) = 0;
-        virtual void visitInstanceofExpr(InstanceofExpr* expr) = 0;
-        virtual void visitUnaryExpr(UnaryExpr* expr) = 0;
-        virtual void visitLiteralExpr(LiteralExpr* expr) = 0;
-        virtual void visitHashmapExpr(HashmapExpr* expr) = 0;
-        virtual void visitArrayExpr(ArrayExpr* expr) = 0;
-        virtual void visitCollectionGet(CollectionGet* expr) = 0;
-        virtual void visitCollectionSet(CollectionSet* expr) = 0;
-        virtual void visitConditionalExpr(ConditionalExpr* expr) = 0;
-        virtual void visitCallExpr(CallExpr* expr) = 0;
-        virtual void visitInvokeExpr(InvokeExpr* expr) = 0;
-        virtual void visitNewExpr(NewExpr* expr) = 0;
-        virtual void visitSpawnStmt(SpawnStmt* stmt) = 0;
-        virtual void visitCreateClosureExpr(CreateClosureExpr* expr) = 0;
-        virtual void visitFuncDecl(FuncDecl* decl) = 0;
-        virtual void visitExprStmt(ExprStmt* stmt) = 0;
-        virtual void visitReturnStmt(ReturnStmt* stmt) = 0;
-        virtual void visitUncondJump(UncondJump* stmt) = 0;
-        virtual void visitIfStmt(IfStmt* stmt) = 0;
-        virtual void visitWhileStmt(WhileStmt* stmt) = 0;
-        virtual void visitSwitchStmt(SwitchStmt* stmt) = 0;
-        virtual void visitClassDecl(ClassDecl* decl) = 0;
-        virtual void visitInstGet(InstGet* expr) = 0;
-        virtual void visitInstSet(InstSet* expr) = 0;
-        virtual void visitScopeBlock(ScopeEdge* stmt) = 0;
+        virtual void visit(var_decl& decl) = 0;
+        virtual void visit(var_read& expr) = 0;
+        virtual void visit(var_store& expr) = 0;
+        virtual void visit(var_read_native& expr) = 0;
+        virtual void visit(arithmetic_expr& expr) = 0;
+        virtual void visit(comparison_expr& expr) = 0;
+        virtual void visit(instanceof_expr& expr) = 0;
+        virtual void visit(unary_expr& expr) = 0;
+        virtual void visit(literal_expr& expr) = 0;
+        virtual void visit(hashmap_expr& expr) = 0;
+        virtual void visit(array_expr& expr) = 0;
+        virtual void visit(collection_get& expr) = 0;
+        virtual void visit(collection_set& expr) = 0;
+        virtual void visit(conditional_expr& expr) = 0;
+        virtual void visit(call_expr& expr) = 0;
+        virtual void visit(invoke_expr& expr) = 0;
+        virtual void visit(new_expr& expr) = 0;
+        virtual void visit(spawn_stmt& stmt) = 0;
+        virtual void visit(create_closure_expr& expr) = 0;
+        virtual void visit(func_decl& decl) = 0;
+        virtual void visit(expr_stmt& stmt) = 0;
+        virtual void visit(return_stmt& stmt) = 0;
+        virtual void visit(uncond_jump& stmt) = 0;
+        virtual void visit(if_stmt& stmt) = 0;
+        virtual void visit(while_stmt& stmt) = 0;
+        virtual void visit(switch_stmt& stmt) = 0;
+        virtual void visit(class_decl& decl) = 0;
+        virtual void visit(inst_get& expr) = 0;
+        virtual void visit(inst_set& expr) = 0;
+        virtual void visit(scope_edge& stmt) = 0;
     };
 
-    class CFGCodeGen{
+    class codegen_visitor {
     public:
-        virtual ~CFGCodeGen() = default;
-        virtual llvm::Value* visitVarDecl(VarDecl* decl) = 0;
-        virtual llvm::Value* visitVarRead(VarRead* expr) = 0;
-        virtual llvm::Value* visitVarStore(VarStore* expr) = 0;
-        virtual llvm::Value* visitVarReadNative(VarReadNative* expr) = 0;
-        virtual llvm::Value* visitArithmeticExpr(ArithmeticExpr* expr) = 0;
-        virtual llvm::Value* visitComparisonExpr(ComparisonExpr* expr) = 0;
-        virtual llvm::Value* visitInstanceofExpr(InstanceofExpr* expr) = 0;
-        virtual llvm::Value* visitUnaryExpr(UnaryExpr* expr) = 0;
-        virtual llvm::Value* visitLiteralExpr(LiteralExpr* expr) = 0;
-        virtual llvm::Value* visitHashmapExpr(HashmapExpr* expr) = 0;
-        virtual llvm::Value* visitArrayExpr(ArrayExpr* expr) = 0;
-        virtual llvm::Value* visitCollectionGet(CollectionGet* expr) = 0;
-        virtual llvm::Value* visitCollectionSet(CollectionSet* expr) = 0;
-        virtual llvm::Value* visitConditionalExpr(ConditionalExpr* expr) = 0;
-        virtual llvm::Value* visitCallExpr(CallExpr* expr) = 0;
-        virtual llvm::Value* visitInvokeExpr(InvokeExpr* expr) = 0;
-        virtual llvm::Value* visitNewExpr(NewExpr* expr) = 0;
-        virtual llvm::Value* visitSpawnStmt(SpawnStmt* stmt) = 0;
-        virtual llvm::Value* visitCreateClosureExpr(CreateClosureExpr* expr) = 0;
-        virtual llvm::Value* visitFuncDecl(FuncDecl* decl) = 0;
-        virtual llvm::Value* visitExprStmt(ExprStmt* stmt) = 0;
-        virtual llvm::Value* visitReturnStmt(ReturnStmt* stmt) = 0;
-        virtual llvm::Value* visitUncondJump(UncondJump* stmt) = 0;
-        virtual llvm::Value* visitIfStmt(IfStmt* stmt) = 0;
-        virtual llvm::Value* visitWhileStmt(WhileStmt* stmt) = 0;
-        virtual llvm::Value* visitSwitchStmt(SwitchStmt* stmt) = 0;
-        virtual llvm::Value* visitClassDecl(ClassDecl* decl) = 0;
-        virtual llvm::Value* visitInstGet(InstGet* stmt) = 0;
-        virtual llvm::Value* visitInstSet(InstSet* stmt) = 0;
-        virtual llvm::Value* visitScopeBlock(ScopeEdge* stmt) = 0;
+        virtual ~codegen_visitor() = default;
+        virtual llvm::Value* visit(var_decl& decl) = 0;
+        virtual llvm::Value* visit(var_read& expr) = 0;
+        virtual llvm::Value* visit(var_store& expr) = 0;
+        virtual llvm::Value* visit(var_read_native& expr) = 0;
+        virtual llvm::Value* visit(arithmetic_expr& expr) = 0;
+        virtual llvm::Value* visit(comparison_expr& expr) = 0;
+        virtual llvm::Value* visit(instanceof_expr& expr) = 0;
+        virtual llvm::Value* visit(unary_expr& expr) = 0;
+        virtual llvm::Value* visit(literal_expr& expr) = 0;
+        virtual llvm::Value* visit(hashmap_expr& expr) = 0;
+        virtual llvm::Value* visit(array_expr& expr) = 0;
+        virtual llvm::Value* visit(collection_get& expr) = 0;
+        virtual llvm::Value* visit(collection_set& expr) = 0;
+        virtual llvm::Value* visit(conditional_expr& expr) = 0;
+        virtual llvm::Value* visit(call_expr& expr) = 0;
+        virtual llvm::Value* visit(invoke_expr& expr) = 0;
+        virtual llvm::Value* visit(new_expr& expr) = 0;
+        virtual llvm::Value* visit(spawn_stmt& stmt) = 0;
+        virtual llvm::Value* visit(create_closure_expr& expr) = 0;
+        virtual llvm::Value* visit(func_decl& decl) = 0;
+        virtual llvm::Value* visit(expr_stmt& stmt) = 0;
+        virtual llvm::Value* visit(return_stmt& stmt) = 0;
+        virtual llvm::Value* visit(uncond_jump& stmt) = 0;
+        virtual llvm::Value* visit(if_stmt& stmt) = 0;
+        virtual llvm::Value* visit(while_stmt& stmt) = 0;
+        virtual llvm::Value* visit(switch_stmt& stmt) = 0;
+        virtual llvm::Value* visit(class_decl& decl) = 0;
+        virtual llvm::Value* visit(inst_get& stmt) = 0;
+        virtual llvm::Value* visit(inst_set& stmt) = 0;
+        virtual llvm::Value* visit(scope_edge& stmt) = 0;
     };
 
-    class CFGNode {
-    public:
-        NodeType type;
+    struct cfg_node {
+        const node_type type;
 
-        virtual ~CFGNode() {};
-        virtual void accept(CFGVisitor* vis) = 0;
-        virtual llvm::Value* codegen(CFGCodeGen* vis) = 0;
+        explicit cfg_node(node_type type) : type(type) {}
+        virtual ~cfg_node() = default;
+        virtual void accept(visitor& vis) = 0;
+        virtual llvm::Value* codegen(codegen_visitor& vis) = 0;
     };
-    using nodePtr = shared_ptr<CFGNode>;
+    using node_ptr = shared_ptr<cfg_node>;
 
-    class TypedExpr : public CFGNode{
-    public:
-        types::type exprType;
+    struct typed_expr : cfg_node {
+        types::type expr_type;
 
-        virtual ~TypedExpr() {};
-        virtual void accept(CFGVisitor* vis) = 0;
-        virtual llvm::Value* codegen(CFGCodeGen* vis) = 0;
+        using cfg_node::cfg_node;
     };
-    using exprPtr = shared_ptr<TypedExpr>;
+    using expr_ptr = shared_ptr<typed_expr>;
 
-    enum class VarType{
+    // Base of every node: Node is the node itself, Type its tag
+    template<typename Node, node_type Type, typename Base = cfg_node>
+    struct node_base : Base {
+        node_base() : Base(Type) {}
+        void accept(visitor& vis) override { vis.visit(static_cast<Node&>(*this)); }
+        llvm::Value* codegen(codegen_visitor& vis) override { return vis.visit(static_cast<Node&>(*this)); }
+    };
+
+    enum class var_kind {
         LOCAL,
         GLOBAL,
         // To optimize calling functions/instantiating classes
         GLOBAL_FUNC
     };
-    class VarDecl : public CFGNode{
-    public:
-        VarType varType;
-        AST::VarDeclDebugInfo dbgInfo;
+
+    struct var_decl : node_base<var_decl, node_type::VAR_DECL> {
+        var_kind kind;
+        AST::var_decl_debug_info dbg_info;
         uint64_t uuid;
         // Only for globals, the type of a local changes from statement to statement
-        types::type declType;
-        static inline uint64_t instanceCount = 0;
+        types::type decl_type;
+        static inline uint64_t instance_count = 0;
 
-        VarDecl(VarType _varType){
-            varType = _varType;
-            uuid = instanceCount++;
-            type = NodeType::VAR_DECL;
-        }
-        ~VarDecl() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitVarDecl(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitVarDecl(this);
-        }
-    };
-    class VarRead : public TypedExpr{
-    public:
-        shared_ptr<VarDecl> varPtr;
-        AST::VarReadDebugInfo dbgInfo;
-
-        VarRead(shared_ptr<VarDecl> _varPtr, AST::VarReadDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            varPtr = _varPtr;
-            exprType = varPtr->declType;
-            type = NodeType::VAR_READ;
-        }
-        ~VarRead() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitVarRead(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitVarRead(this);
-        }
-    };
-    class VarStore : public TypedExpr{
-    public:
-        shared_ptr<VarDecl> varPtr;
-        exprPtr toStore;
-        AST::VarStoreDebugInfo dbgInfo;
-
-        VarStore(shared_ptr<VarDecl> _varPtr, exprPtr _toStore, AST::VarStoreDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            varPtr = _varPtr;
-            toStore = _toStore;
-            type = NodeType::VAR_STORE;
-        }
-        ~VarStore() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitVarStore(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitVarStore(this);
-        }
-    };
-    class VarReadNative : public TypedExpr{
-    public:
-        string nativeName;
-        AST::VarReadDebugInfo dbgInfo;
-
-        VarReadNative(string name, types::FunctionType& native, AST::VarReadDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            nativeName = name;
-            exprType = native;
-            type = NodeType::VAR_NATIVE_READ;
-        }
-        ~VarReadNative() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitVarReadNative(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitVarReadNative(this);
-        }
+        explicit var_decl(var_kind kind) : kind(kind), uuid(instance_count++) {}
     };
 
-    enum class ArithmeticOp{
+    struct var_read : node_base<var_read, node_type::VAR_READ, typed_expr> {
+        shared_ptr<var_decl> var;
+        AST::var_read_debug_info dbg_info;
+
+        var_read(shared_ptr<var_decl> var, AST::var_read_debug_info dbg_info)
+            : var(std::move(var)), dbg_info(std::move(dbg_info)) { expr_type = this->var->decl_type; }
+    };
+
+    struct var_store : node_base<var_store, node_type::VAR_STORE, typed_expr> {
+        shared_ptr<var_decl> var;
+        expr_ptr to_store;
+        AST::var_store_debug_info dbg_info;
+
+        var_store(shared_ptr<var_decl> var, expr_ptr to_store, AST::var_store_debug_info dbg_info)
+            : var(std::move(var)), to_store(std::move(to_store)), dbg_info(std::move(dbg_info)) {}
+    };
+
+    struct var_read_native : node_base<var_read_native, node_type::VAR_NATIVE_READ, typed_expr> {
+        string native_name;
+        AST::var_read_debug_info dbg_info;
+
+        var_read_native(string name, types::function_type& native, AST::var_read_debug_info dbg_info)
+            : native_name(std::move(name)), dbg_info(std::move(dbg_info)) { expr_type = native; }
+    };
+
+    enum class arithmetic_op {
         ADD,
         SUB,
         MUL,
@@ -277,30 +242,18 @@ namespace CFG{
         BITSHIFT_L,
         BITSHIFT_R,
     };
-    class ArithmeticExpr : public TypedExpr{
-    public:
-        ArithmeticOp opType;
-        exprPtr lhs;
-        exprPtr rhs;
-        AST::BinaryExprDebugInfo dbgInfo;
 
-        ArithmeticExpr(exprPtr _lhs, exprPtr _rhs, ArithmeticOp _op, AST::BinaryExprDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            lhs = _lhs;
-            rhs = _rhs;
-            opType = _op;
-            type = NodeType::ARITHEMTIC;
-        }
-        ~ArithmeticExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitArithmeticExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitArithmeticExpr(this);
-        }
+    struct arithmetic_expr : node_base<arithmetic_expr, node_type::ARITHMETIC, typed_expr> {
+        arithmetic_op op_type;
+        expr_ptr lhs;
+        expr_ptr rhs;
+        AST::binary_expr_debug_info dbg_info;
+
+        arithmetic_expr(expr_ptr lhs, expr_ptr rhs, arithmetic_op op_type, AST::binary_expr_debug_info dbg_info)
+            : op_type(op_type), lhs(std::move(lhs)), rhs(std::move(rhs)), dbg_info(std::move(dbg_info)) {}
     };
 
-    enum class ComparisonOp{
+    enum class comparison_op {
         LESS,
         LESSEQ,
         GREAT,
@@ -310,52 +263,27 @@ namespace CFG{
         AND,
         OR
     };
-    class ComparisonExpr : public TypedExpr{
-    public:
-        ComparisonOp opType;
-        exprPtr lhs;
-        exprPtr rhs;
-        AST::BinaryExprDebugInfo dbgInfo;
 
-        ComparisonExpr(exprPtr _lhs, exprPtr _rhs, ComparisonOp _op, AST::BinaryExprDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            lhs = _lhs;
-            rhs = _rhs;
-            opType = _op;
-            type = NodeType::COMPARISON;
-        }
-        ~ComparisonExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitComparisonExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitComparisonExpr(this);
-        }
+    struct comparison_expr : node_base<comparison_expr, node_type::COMPARISON, typed_expr> {
+        comparison_op op_type;
+        expr_ptr lhs;
+        expr_ptr rhs;
+        AST::binary_expr_debug_info dbg_info;
+
+        comparison_expr(expr_ptr lhs, expr_ptr rhs, comparison_op op_type, AST::binary_expr_debug_info dbg_info)
+            : op_type(op_type), lhs(std::move(lhs)), rhs(std::move(rhs)), dbg_info(std::move(dbg_info)) {}
     };
 
-    class InstanceofExpr : public TypedExpr{
-    public:
-        exprPtr lhs;
-        std::shared_ptr<types::ClassType> classType;
-        AST::BinaryExprDebugInfo dbgInfo;
+    struct instanceof_expr : node_base<instanceof_expr, node_type::INSTANCEOF, typed_expr> {
+        expr_ptr lhs;
+        shared_ptr<types::class_type> class_type;
+        AST::binary_expr_debug_info dbg_info;
 
-        InstanceofExpr(exprPtr _lhs, std::shared_ptr<types::ClassType> _classType, AST::BinaryExprDebugInfo _dbgInfo): dbgInfo(_dbgInfo) {
-            classType = _classType;
-            lhs = _lhs;
-            type = NodeType::INSTANCEOF;
-        }
-        ~InstanceofExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitInstanceofExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitInstanceofExpr(this);
-        }
+        instanceof_expr(expr_ptr lhs, shared_ptr<types::class_type> class_type, AST::binary_expr_debug_info dbg_info)
+            : lhs(std::move(lhs)), class_type(std::move(class_type)), dbg_info(std::move(dbg_info)) {}
     };
 
-
-
-    enum class UnaryOp{
+    enum class unary_op {
         INC_PRE,
         INC_POST,
         DEC_PRE,
@@ -364,24 +292,14 @@ namespace CFG{
         FNEG,
         BIN_NEG,
     };
-    class UnaryExpr : public TypedExpr{
-    public:
-        UnaryOp opType;
-        exprPtr rhs;
-        AST::UnaryExprDebugInfo dbgInfo;
 
-        UnaryExpr(exprPtr _rhs, UnaryOp _op, AST::UnaryExprDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            rhs = _rhs;
-            opType = _op;
-            type = NodeType::UNARY;
-        }
-        ~UnaryExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitUnaryExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitUnaryExpr(this);
-        }
+    struct unary_expr : node_base<unary_expr, node_type::UNARY, typed_expr> {
+        unary_op op_type;
+        expr_ptr rhs;
+        AST::unary_expr_debug_info dbg_info;
+
+        unary_expr(expr_ptr rhs, unary_op op_type, AST::unary_expr_debug_info dbg_info)
+            : op_type(op_type), rhs(std::move(rhs)), dbg_info(std::move(dbg_info)) {}
     };
 
     // void* is used to signal a nil value
@@ -391,86 +309,43 @@ namespace CFG{
         return kinds[value.index()];
     }
 
-    class LiteralExpr : public TypedExpr{
-    public:
+    struct literal_expr : node_base<literal_expr, node_type::LITERAL, typed_expr> {
         literal val;
-        AST::LiteralDebugInfo dbgInfo;
+        AST::literal_debug_info dbg_info;
 
-        LiteralExpr(literal variant, AST::LiteralDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            val = variant;
-            type = NodeType::LITERAL;
-            exprType = literal_kind(val);
-        }
-        ~LiteralExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitLiteralExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitLiteralExpr(this);
-        }
+        literal_expr(literal val, AST::literal_debug_info dbg_info)
+            : val(std::move(val)), dbg_info(std::move(dbg_info)) { expr_type = literal_kind(this->val); }
     };
 
-    class HashmapExpr : public TypedExpr{
-    public:
+    struct hashmap_expr : node_base<hashmap_expr, node_type::HASHMAP, typed_expr> {
         // Fields sorted in the order they appear in, important to eval them in that order
-        vector<std::pair<string, exprPtr>> fields;
+        vector<std::pair<string, expr_ptr>> fields;
         types::collection_site site { { types::HASHMAP }, types::EMPTY };
-        AST::StructLiteralDebugInfo dbgInfo;
+        AST::struct_literal_debug_info dbg_info;
 
-        HashmapExpr(vector<std::pair<string, exprPtr>> _fields, AST::StructLiteralDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            fields = _fields;
-            type = NodeType::HASHMAP;
-        }
-        ~HashmapExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitHashmapExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitHashmapExpr(this);
-        }
+        hashmap_expr(vector<std::pair<string, expr_ptr>> fields, AST::struct_literal_debug_info dbg_info)
+            : fields(std::move(fields)), dbg_info(std::move(dbg_info)) {}
     };
-    class ArrayExpr : public TypedExpr{
-    public:
-        vector<exprPtr> fields;
+
+    struct array_expr : node_base<array_expr, node_type::ARRAY, typed_expr> {
+        vector<expr_ptr> fields;
         types::collection_site site { { types::ARRAY }, types::EMPTY };
-        AST::ArrayLiteralDebugInfo dbgInfo;
+        AST::array_literal_debug_info dbg_info;
 
-        ArrayExpr(vector<exprPtr> _fields, AST::ArrayLiteralDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            fields = _fields;
-            type = NodeType::ARRAY;
-        }
-        ~ArrayExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitArrayExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitArrayExpr(this);
-        }
+        array_expr(vector<expr_ptr> fields, AST::array_literal_debug_info dbg_info)
+            : fields(std::move(fields)), dbg_info(std::move(dbg_info)) {}
     };
 
-    class CollectionGet : public TypedExpr{
-    public:
-        exprPtr collection;
-        exprPtr field;
-        AST::CollectionAccessDebugInfo dbgInfo;
+    struct collection_get : node_base<collection_get, node_type::COLLECTION_GET, typed_expr> {
+        expr_ptr collection;
+        expr_ptr field;
+        AST::collection_access_debug_info dbg_info;
 
-        CollectionGet(exprPtr _collection, exprPtr _field, AST::CollectionAccessDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            collection = _collection;
-            field = _field;
-            type = NodeType::COLLECTION_GET;
-        }
-        ~CollectionGet() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitCollectionGet(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitCollectionGet(this);
-        }
+        collection_get(expr_ptr collection, expr_ptr field, AST::collection_access_debug_info dbg_info)
+            : collection(std::move(collection)), field(std::move(field)), dbg_info(std::move(dbg_info)) {}
     };
-    enum class SetType{
+
+    enum class set_type {
         SET,
         ADD_SET,
         SUB_SET,
@@ -483,441 +358,246 @@ namespace CFG{
         INC_POST,
         DEC_POST,
     };
-    class CollectionSet : public TypedExpr{
-    public:
-        exprPtr collection;
-        exprPtr field;
-        exprPtr toStore;
-        SetType operationType;
-        AST::CollectionSetDebugInfo dbgInfo;
 
-        CollectionSet(exprPtr _collection, exprPtr _field, exprPtr _toStore, SetType _operationType, AST::CollectionSetDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            collection = _collection;
-            field = _field;
-            toStore = _toStore;
-            operationType = _operationType;
-            type = NodeType::COLLECTION_SET;
-        }
-        ~CollectionSet() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitCollectionSet(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitCollectionSet(this);
-        }
+    struct collection_set : node_base<collection_set, node_type::COLLECTION_SET, typed_expr> {
+        expr_ptr collection;
+        expr_ptr field;
+        expr_ptr to_store;
+        set_type operation_type;
+        AST::collection_set_debug_info dbg_info;
+
+        collection_set(expr_ptr collection, expr_ptr field, expr_ptr to_store, set_type operation_type,
+            AST::collection_set_debug_info dbg_info)
+            : collection(std::move(collection)), field(std::move(field)), to_store(std::move(to_store)),
+            operation_type(operation_type), dbg_info(std::move(dbg_info)) {}
     };
 
-    class ConditionalExpr : public TypedExpr{
-    public:
-        exprPtr cond;
-        exprPtr thenExpr;
-        exprPtr elseExpr;
-        AST::ConditionalExprDebugInfo dbgInfo;
+    struct conditional_expr : node_base<conditional_expr, node_type::CONDITIONAL, typed_expr> {
+        expr_ptr cond;
+        expr_ptr then_expr;
+        expr_ptr else_expr;
+        AST::conditional_expr_debug_info dbg_info;
 
-        ConditionalExpr(exprPtr _cond, exprPtr _thenExpr, exprPtr _elseExpr, AST::ConditionalExprDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            cond = _cond;
-            thenExpr = _thenExpr;
-            elseExpr = _elseExpr;
-            type = NodeType::CONDITIONAL;
-        }
-        ~ConditionalExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitConditionalExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitConditionalExpr(this);
-        }
+        conditional_expr(expr_ptr cond, expr_ptr then_expr, expr_ptr else_expr, AST::conditional_expr_debug_info dbg_info)
+            : cond(std::move(cond)), then_expr(std::move(then_expr)), else_expr(std::move(else_expr)),
+            dbg_info(std::move(dbg_info)) {}
     };
 
-    class CallExpr : public TypedExpr{
-    public:
-        exprPtr callee;
-        vector<exprPtr> args;
-        AST::CallExprDebugInfo dbgInfo;
+    struct call_expr : node_base<call_expr, node_type::CALL, typed_expr> {
+        expr_ptr callee;
+        vector<expr_ptr> args;
+        AST::call_expr_debug_info dbg_info;
 
-        CallExpr(exprPtr _callee, vector<exprPtr> _args, AST::CallExprDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            callee = _callee;
-            args = _args;
-            type = NodeType::CALL;
-        }
-        ~CallExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitCallExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitCallExpr(this);
-        }
+        call_expr(expr_ptr callee, vector<expr_ptr> args, AST::call_expr_debug_info dbg_info)
+            : callee(std::move(callee)), args(std::move(args)), dbg_info(std::move(dbg_info)) {}
     };
-    class InvokeExpr : public TypedExpr{
-    public:
-        exprPtr inst;
-        vector<exprPtr> args;
+
+    struct invoke_expr : node_base<invoke_expr, node_type::INVOKE, typed_expr> {
+        expr_ptr inst;
+        vector<expr_ptr> args;
         string field;
-        AST::InvokeExprDebugInfo dbgInfo;
+        AST::invoke_expr_debug_info dbg_info;
 
-        InvokeExpr(exprPtr _inst, string _field, vector<exprPtr> _args, AST::InvokeExprDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            inst = _inst;
-            field = _field;
-            args = _args;
-            type = NodeType::INVOKE;
-        }
-        ~InvokeExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitInvokeExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitInvokeExpr(this);
-        }
+        invoke_expr(expr_ptr inst, string field, vector<expr_ptr> args, AST::invoke_expr_debug_info dbg_info)
+            : inst(std::move(inst)), args(std::move(args)), field(std::move(field)), dbg_info(std::move(dbg_info)) {}
     };
-    class NewExpr : public TypedExpr{
-    public:
-        std::shared_ptr<types::ClassType> klass;
+
+    struct new_expr : node_base<new_expr, node_type::NEW, typed_expr> {
+        shared_ptr<types::class_type> klass;
         types::alloc_site site;
-        vector<exprPtr> args;
-        AST::NewExprDebugInfo dbgInfo;
+        vector<expr_ptr> args;
+        AST::new_expr_debug_info dbg_info;
 
-        NewExpr(std::shared_ptr<types::ClassType> _klass, vector<exprPtr> _args, AST::NewExprDebugInfo _dbgInfo) : klass(_klass), site(types::INSTANCE, _klass.get()), dbgInfo(_dbgInfo){
-            args = _args;
-            type = NodeType::NEW;
-        }
-        ~NewExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitNewExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitNewExpr(this);
-        }
+        new_expr(shared_ptr<types::class_type> klass, vector<expr_ptr> args, AST::new_expr_debug_info dbg_info)
+            : klass(std::move(klass)), site(types::INSTANCE, this->klass.get()), args(std::move(args)),
+            dbg_info(std::move(dbg_info)) {}
     };
 
-    struct Block{
-        vector<nodePtr> stmts;
+    struct typed_block {
+        vector<node_ptr> stmts;
         // If this block terminates no need to put a br instruction at the end of it when emitting IR
-        bool terminates;
-        Block(){
-            terminates = false;
-        }
-    };
-    struct Function{
-        Block block;
-        vector<shared_ptr<VarDecl>> args;
-        // First ptr is pointer to the VarDecl from an outer function to store to the closure(can be local/freevar),
-        // second is to the VarDecl used inside this function
-        vector<std::pair<shared_ptr<VarDecl>, shared_ptr<VarDecl>>> freevars;
-        shared_ptr<types::FunctionType> fnTy;
-
-        Function(shared_ptr<types::FunctionType> _fnTy) : fnTy(_fnTy) {}
+        bool terminates = false;
     };
 
-    class CreateClosureExpr : public TypedExpr{
-    public:
-        std::shared_ptr<Function> fn;
-        AST::FuncLiteralDebugInfo dbgInfo;
+    struct typed_function {
+        typed_block block;
+        vector<shared_ptr<var_decl>> args;
+        // First is the variable of an outer function to store in the closure (can be a local or a freevar),
+        // second is the variable used inside this function
+        vector<std::pair<shared_ptr<var_decl>, shared_ptr<var_decl>>> freevars;
+        shared_ptr<types::function_type> fn_ty;
 
-        CreateClosureExpr(std::shared_ptr<Function> _fn, AST::FuncLiteralDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            fn = _fn;
-            exprType = *fn->fnTy;
-            type = NodeType::CLOSURE;
-        }
-        ~CreateClosureExpr() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitCreateClosureExpr(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitCreateClosureExpr(this);
-        }
+        explicit typed_function(shared_ptr<types::function_type> fn_ty) : fn_ty(std::move(fn_ty)) {}
     };
-    class FuncDecl : public CFGNode{
-    public:
-        std::shared_ptr<Function> fn;
-        AST::FuncDeclDebugInfo dbgInfo;
+
+    struct create_closure_expr : node_base<create_closure_expr, node_type::CLOSURE, typed_expr> {
+        shared_ptr<typed_function> fn;
+        AST::func_literal_debug_info dbg_info;
+
+        create_closure_expr(shared_ptr<typed_function> fn, AST::func_literal_debug_info dbg_info)
+            : fn(std::move(fn)), dbg_info(std::move(dbg_info)) { expr_type = *this->fn->fn_ty; }
+    };
+
+    struct func_decl : node_base<func_decl, node_type::FUNC_DECL> {
+        shared_ptr<typed_function> fn;
+        AST::func_decl_debug_info dbg_info;
         // To store the function object to a variable
-        uint64_t globalVarUuid;
+        uint64_t global_var_uuid;
 
-        FuncDecl(std::shared_ptr<Function> _fn, AST::FuncDeclDebugInfo _dbgInfo, uint64_t _globalVarUuid) : dbgInfo(_dbgInfo){
-            fn = _fn;
-            globalVarUuid = _globalVarUuid;
-            type = NodeType::FUNC_DECL;
-        }
-        ~FuncDecl() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitFuncDecl(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitFuncDecl(this);
-        }
+        func_decl(shared_ptr<typed_function> fn, AST::func_decl_debug_info dbg_info, uint64_t global_var_uuid)
+            : fn(std::move(fn)), dbg_info(std::move(dbg_info)), global_var_uuid(global_var_uuid) {}
     };
 
-    class ExprStmt : public CFGNode {
-    public:
-        exprPtr expr;
+    struct expr_stmt : node_base<expr_stmt, node_type::EXPR_STMT> {
+        expr_ptr expr;
 
-        ExprStmt(exprPtr _expr) : expr(_expr) { type = NodeType::EXPR_STMT; }
-        void accept(CFGVisitor* vis) override{
-            vis->visitExprStmt(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitExprStmt(this);
-        }
+        explicit expr_stmt(expr_ptr expr) : expr(std::move(expr)) {}
     };
 
-    class SpawnStmt : public CFGNode{
-    public:
-        bool isInvoke;
-        exprPtr call;
-        AST::SpawnStmtDebugInfo dbgInfo;
+    struct spawn_stmt : node_base<spawn_stmt, node_type::SPAWN> {
+        bool is_invoke;
+        expr_ptr call;
+        AST::spawn_stmt_debug_info dbg_info;
 
-        SpawnStmt(exprPtr _call, bool _isInvoke, AST::SpawnStmtDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            call = _call;
-            isInvoke = _isInvoke;
-            type = NodeType::SPAWN;
-        }
-        ~SpawnStmt() {};
-        void accept(CFGVisitor* vis){
-            vis->visitSpawnStmt(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) {
-            return vis->visitSpawnStmt(this);
-        }
+        spawn_stmt(expr_ptr call, bool is_invoke, AST::spawn_stmt_debug_info dbg_info)
+            : is_invoke(is_invoke), call(std::move(call)), dbg_info(std::move(dbg_info)) {}
     };
 
-    class ReturnStmt : public CFGNode{
-    public:
-        exprPtr expr;
-        AST::ReturnStmtDebugInfo dbgInfo;
+    struct return_stmt : node_base<return_stmt, node_type::RETURN> {
+        expr_ptr expr;
+        AST::return_stmt_debug_info dbg_info;
 
-        ReturnStmt(exprPtr _expr, AST::ReturnStmtDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            expr = _expr;
-            type = NodeType::RETURN;
-        }
-        ~ReturnStmt() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitReturnStmt(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitReturnStmt(this);
-        }
+        return_stmt(expr_ptr expr, AST::return_stmt_debug_info dbg_info)
+            : expr(std::move(expr)), dbg_info(std::move(dbg_info)) {}
     };
 
-    enum class JumpType{
+    enum class jump_type {
         BREAK,
         CONTINUE,
         ADVANCE
     };
-    class UncondJump : public CFGNode{
-    public:
-        JumpType jmpType;
-        AST::UncondJmpDebugInfo dbgInfo;
 
-        UncondJump(JumpType _jmpType, AST::UncondJmpDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            jmpType = _jmpType;
-            type = NodeType::UNCOND_JMP;
-        }
-        ~UncondJump() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitUncondJump(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitUncondJump(this);
-        }
+    struct uncond_jump : node_base<uncond_jump, node_type::UNCOND_JMP> {
+        jump_type jmp_type;
+        AST::uncond_jmp_debug_info dbg_info;
+
+        uncond_jump(jump_type jmp_type, AST::uncond_jmp_debug_info dbg_info)
+            : jmp_type(jmp_type), dbg_info(std::move(dbg_info)) {}
     };
 
-    class IfStmt : public CFGNode{
-    public:
-        exprPtr cond;
-        Block thenBlock;
-        Block elseBlock;
-        AST::IfStmtDebugInfo dbgInfo;
+    struct if_stmt : node_base<if_stmt, node_type::IF> {
+        expr_ptr cond;
+        typed_block then_block;
+        typed_block else_block;
+        AST::if_stmt_debug_info dbg_info;
 
-        IfStmt(exprPtr _cond, AST::IfStmtDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            cond = _cond;
-            type = NodeType::IF;
-        }
-        ~IfStmt() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitIfStmt(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitIfStmt(this);
-        }
+        if_stmt(expr_ptr cond, AST::if_stmt_debug_info dbg_info)
+            : cond(std::move(cond)), dbg_info(std::move(dbg_info)) {}
     };
-    class WhileStmt : public CFGNode{
-    public:
-        exprPtr cond;
-        Block loopBody;
+
+    struct while_stmt : node_base<while_stmt, node_type::WHILE> {
+        expr_ptr cond;
+        typed_block loop_body;
         // Used to implement for loop
-        exprPtr afterLoopExpr;
-        AST::WhileStmtDebugInfo dbgInfo;
+        expr_ptr after_loop_expr;
+        AST::while_stmt_debug_info dbg_info;
 
-        WhileStmt(exprPtr _cond, AST::WhileStmtDebugInfo _dbgInfo, exprPtr _afterLoopExpr = nullptr) : dbgInfo(_dbgInfo){
-            cond = _cond;
-            afterLoopExpr = _afterLoopExpr;
-            type = NodeType::WHILE;
-        }
-        ~WhileStmt() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitWhileStmt(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitWhileStmt(this);
-        }
+        while_stmt(expr_ptr cond, AST::while_stmt_debug_info dbg_info, expr_ptr after_loop_expr = nullptr)
+            : cond(std::move(cond)), after_loop_expr(std::move(after_loop_expr)), dbg_info(std::move(dbg_info)) {}
     };
 
-    class SwitchStmt : public CFGNode{
-    public:
-        exprPtr cond;
+    struct switch_stmt : node_base<switch_stmt, node_type::SWITCH> {
+        expr_ptr cond;
         // Each constant has a literal and the index of the case it leads to
-        // No constant leads to defaultCase
+        // No constant leads to the default case
         vector<std::pair<literal, int>> constants;
         // -1 without a default case
-        int defaultCaseBlockNum = -1;
-        vector<Block> cases;
-        AST::SwitchStmtDebugInfo dbgInfo;
-        bool containsStrings = false;
+        int default_case_block_num = -1;
+        vector<typed_block> cases;
+        AST::switch_stmt_debug_info dbg_info;
+        bool contains_strings = false;
 
-        SwitchStmt(exprPtr _cond, AST::SwitchStmtDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            cond = _cond;
-            type = NodeType::SWITCH;
-        }
-        ~SwitchStmt() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitSwitchStmt(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitSwitchStmt(this);
-        }
+        switch_stmt(expr_ptr cond, AST::switch_stmt_debug_info dbg_info)
+            : cond(std::move(cond)), dbg_info(std::move(dbg_info)) {}
     };
 
-    struct ClassMethod {
-        std::shared_ptr<Function> code;
-        AST::MethodDebugInfo dbg;
-
-        ClassMethod(){
-            code = nullptr;
-        }
-        ClassMethod(std::shared_ptr<Function> _code, AST::MethodDebugInfo _dbg){
-            code = _code;
-            dbg = _dbg;
-        }
+    struct class_method {
+        shared_ptr<typed_function> code;
+        AST::method_debug_info dbg;
     };
 
-    class ClassDecl : public CFGNode{
-    public:
+    struct class_decl : node_base<class_decl, node_type::CLASS_DECL> {
         // Privates are prefixed with "priv."
-        // Int is index into methods array of ObjClass
-        std::unordered_map<string, std::pair<ClassMethod, int>> methods;
-        std::shared_ptr<types::ClassType> classType;
-        string parentClassName; // Used for chaining classes to implement 'instanceof' operator
+        // The int is the method's index in the method array of the class
+        std::unordered_map<string, std::pair<class_method, int>> methods;
+        shared_ptr<types::class_type> class_type;
+        string parent_class_name; // Used for chaining classes to implement 'instanceof' operator
         // To store the class object to a variable
-        string fullName;
+        string full_name;
 
-        // Name is contained in dbgInfo
-        AST::ClassDeclDebugInfo dbgInfo;
+        // Name is contained in dbg_info
+        AST::class_decl_debug_info dbg_info;
 
-        ClassDecl(std::shared_ptr<types::ClassType> ty, AST::ClassDeclDebugInfo _dbgInfo,
-                  std::unordered_map<string, std::pair<ClassMethod, int>> _methods) : dbgInfo(_dbgInfo){
-            classType = ty;
-            methods = _methods;
-            fullName = ty->name;
-            if(ty->parent) parentClassName = ty->parent->name;
-            type = NodeType::CLASS_DECL;
-        }
-        ~ClassDecl() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitClassDecl(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitClassDecl(this);
+        class_decl(shared_ptr<types::class_type> class_type, AST::class_decl_debug_info dbg_info,
+            std::unordered_map<string, std::pair<class_method, int>> methods)
+            : methods(std::move(methods)), class_type(std::move(class_type)), dbg_info(std::move(dbg_info)) {
+            full_name = this->class_type->name;
+            if (auto& parent = this->class_type->parent) parent_class_name = parent->name;
         }
     };
-    class InstGet : public TypedExpr{
-    public:
-        exprPtr instance;
-        string field;
-        AST::InstGetDebugInfo dbgInfo;
 
-        InstGet(exprPtr _instance, string _field, AST::InstGetDebugInfo _dbgInfo) : dbgInfo(_dbgInfo){
-            instance = _instance;
-            field = _field;
-            type = NodeType::INST_GET;
-        }
-        ~InstGet() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitInstGet(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitInstGet(this);
-        }
+    struct inst_get : node_base<inst_get, node_type::INST_GET, typed_expr> {
+        expr_ptr instance;
+        string field;
+        AST::inst_get_debug_info dbg_info;
+
+        inst_get(expr_ptr instance, string field, AST::inst_get_debug_info dbg_info)
+            : instance(std::move(instance)), field(std::move(field)), dbg_info(std::move(dbg_info)) {}
     };
-    class InstSet : public TypedExpr{
-    public:
-        exprPtr instance;
+
+    struct inst_set : node_base<inst_set, node_type::INST_SET, typed_expr> {
+        expr_ptr instance;
         string field;
-        exprPtr toStore;
-        SetType operationType;
-        AST::InstSetDebugInfo dbgInfo;
+        expr_ptr to_store;
+        set_type operation_type;
+        AST::inst_set_debug_info dbg_info;
 
-        InstSet(exprPtr _instance, string _field, exprPtr _toStore, SetType _operationType, AST::InstSetDebugInfo _dbgInfo)
-        : dbgInfo(_dbgInfo){
-            instance = _instance;
-            field = _field;
-            toStore = _toStore;
-            operationType = _operationType;
-            type = NodeType::INST_SET;
-        }
-        ~InstSet() {};
-        void accept(CFGVisitor* vis) override{
-            vis->visitInstSet(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitInstSet(this);
-        }
-
+        inst_set(expr_ptr instance, string field, expr_ptr to_store, set_type operation_type, AST::inst_set_debug_info dbg_info)
+            : instance(std::move(instance)), field(std::move(field)), to_store(std::move(to_store)),
+            operation_type(operation_type), dbg_info(std::move(dbg_info)) {}
     };
 
     // Misc
-    enum class ScopeEdgeType{
+    enum class scope_edge_type {
         START,
         END
     };
+
     // Used for better debug info and to know which variables to remove when exiting scope and for generating runtime debug info
-    class ScopeEdge : public CFGNode{
-    public:
-        ScopeEdgeType edgeType;
+    struct scope_edge : node_base<scope_edge, node_type::BLOCK_EDGE> {
+        scope_edge_type edge_type;
         Token location;
         // Variables to pop from the variable map
-        vector<uint64_t> toPop;
-        ScopeEdge(ScopeEdgeType _ty, const Token& _location, vector<uint64_t> _toPop){
-            edgeType = _ty;
-            location = _location;
-            toPop = _toPop;
-            type = NodeType::BLOCK_EDGE;
-        }
-        ~ScopeEdge() {}
-        void accept(CFGVisitor* vis) override{
-            vis->visitScopeBlock(this);
-        }
-        llvm::Value* codegen(CFGCodeGen* vis) override{
-            return vis->visitScopeBlock(this);
-        }
+        vector<uint64_t> to_pop;
+
+        scope_edge(scope_edge_type edge_type, Token location, vector<uint64_t> to_pop)
+            : edge_type(edge_type), location(std::move(location)), to_pop(std::move(to_pop)) {}
     };
 
     // What a top-level name refers to, functions are variables
-    using symbol = std::variant<shared_ptr<VarDecl>, shared_ptr<types::ClassType>>;
+    using symbol = std::variant<shared_ptr<var_decl>, shared_ptr<types::class_type>>;
 
     // Typed AST of one ast_module
     struct typed_module {
-        File* file;
+        source_file* file;
         // Dotted module name
         string name;
         // One for each function too
-        vector<shared_ptr<VarDecl>> globals;
+        vector<shared_ptr<var_decl>> globals;
         // Functions and classes, each one only uses itself and the ones before it
-        vector<nodePtr> declarations;
+        vector<node_ptr> declarations;
         // Top-level statements
-        shared_ptr<Function> init;
+        shared_ptr<typed_function> init;
         // The `pub` names
         std::unordered_map<string, symbol> exports;
     };

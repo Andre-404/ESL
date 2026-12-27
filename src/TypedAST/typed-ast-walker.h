@@ -4,49 +4,49 @@
 
 namespace CFG {
     // Visits a whole tree in execution order, a pass overrides the visits of the nodes it handles
-    class typed_ast_walker : public CFGVisitor {
+    class typed_ast_walker : public visitor {
     protected:
         // Every expression goes through this
-        virtual void walk(const exprPtr& expr) { if (expr) expr->accept(this); }
-        void walk(const vector<exprPtr>& exprs) { for (auto& expr : exprs) walk(expr); }
-        virtual void walk(const Block& block) { for (auto& stmt : block.stmts) stmt->accept(this); }
+        virtual void walk(const expr_ptr& expr) { if (expr) expr->accept(*this); }
+        void walk(const vector<expr_ptr>& exprs) { for (auto& expr : exprs) walk(expr); }
+        virtual void walk(const typed_block& block) { for (auto& stmt : block.stmts) stmt->accept(*this); }
     public:
         void walk(const typed_module& module) {
-            for (auto& decl : module.declarations) decl->accept(this);
+            for (auto& decl : module.declarations) decl->accept(*this);
             walk(module.init->block);
         }
-        void visitVarDecl(VarDecl*) override {}
-        void visitVarRead(VarRead*) override {}
-        void visitVarStore(VarStore* expr) override { walk(expr->toStore); }
-        void visitVarReadNative(VarReadNative*) override {}
-        void visitArithmeticExpr(ArithmeticExpr* expr) override { walk(expr->lhs); walk(expr->rhs); }
-        void visitComparisonExpr(ComparisonExpr* expr) override { walk(expr->lhs); walk(expr->rhs); }
-        void visitInstanceofExpr(InstanceofExpr* expr) override { walk(expr->lhs); }
-        void visitUnaryExpr(UnaryExpr* expr) override { walk(expr->rhs); }
-        void visitLiteralExpr(LiteralExpr*) override {}
-        void visitHashmapExpr(HashmapExpr* expr) override { for (auto& value : expr->fields | std::views::values) walk(value); }
-        void visitArrayExpr(ArrayExpr* expr) override { walk(expr->fields); }
-        void visitCollectionGet(CollectionGet* expr) override { walk(expr->collection); walk(expr->field); }
-        void visitCollectionSet(CollectionSet* expr) override { walk(expr->collection); walk(expr->field); walk(expr->toStore); }
-        void visitConditionalExpr(ConditionalExpr* expr) override { walk(expr->cond); walk(expr->thenExpr); walk(expr->elseExpr); }
-        void visitCallExpr(CallExpr* expr) override { walk(expr->callee); walk(expr->args); }
-        void visitInvokeExpr(InvokeExpr* expr) override { walk(expr->inst); walk(expr->args); }
-        void visitNewExpr(NewExpr* expr) override { walk(expr->args); }
-        void visitCreateClosureExpr(CreateClosureExpr* expr) override { walk(expr->fn->block); }
-        void visitInstGet(InstGet* expr) override { walk(expr->instance); }
-        void visitInstSet(InstSet* expr) override { walk(expr->instance); walk(expr->toStore); }
+        void visit(var_decl&) override {}
+        void visit(var_read&) override {}
+        void visit(var_store& expr) override { walk(expr.to_store); }
+        void visit(var_read_native&) override {}
+        void visit(arithmetic_expr& expr) override { walk(expr.lhs); walk(expr.rhs); }
+        void visit(comparison_expr& expr) override { walk(expr.lhs); walk(expr.rhs); }
+        void visit(instanceof_expr& expr) override { walk(expr.lhs); }
+        void visit(unary_expr& expr) override { walk(expr.rhs); }
+        void visit(literal_expr&) override {}
+        void visit(hashmap_expr& expr) override { for (auto& value : expr.fields | std::views::values) walk(value); }
+        void visit(array_expr& expr) override { walk(expr.fields); }
+        void visit(collection_get& expr) override { walk(expr.collection); walk(expr.field); }
+        void visit(collection_set& expr) override { walk(expr.collection); walk(expr.field); walk(expr.to_store); }
+        void visit(conditional_expr& expr) override { walk(expr.cond); walk(expr.then_expr); walk(expr.else_expr); }
+        void visit(call_expr& expr) override { walk(expr.callee); walk(expr.args); }
+        void visit(invoke_expr& expr) override { walk(expr.inst); walk(expr.args); }
+        void visit(new_expr& expr) override { walk(expr.args); }
+        void visit(create_closure_expr& expr) override { walk(expr.fn->block); }
+        void visit(inst_get& expr) override { walk(expr.instance); }
+        void visit(inst_set& expr) override { walk(expr.instance); walk(expr.to_store); }
 
-        void visitExprStmt(ExprStmt* stmt) override { walk(stmt->expr); }
-        void visitSpawnStmt(SpawnStmt* stmt) override { walk(stmt->call); }
-        void visitReturnStmt(ReturnStmt* stmt) override { walk(stmt->expr); }
-        void visitUncondJump(UncondJump*) override {}
-        void visitIfStmt(IfStmt* stmt) override { walk(stmt->cond); walk(stmt->thenBlock); walk(stmt->elseBlock); }
-        void visitWhileStmt(WhileStmt* stmt) override { walk(stmt->cond); walk(stmt->loopBody); walk(stmt->afterLoopExpr); }
-        void visitSwitchStmt(SwitchStmt* stmt) override { walk(stmt->cond); for (auto& body : stmt->cases) walk(body); }
-        void visitScopeBlock(ScopeEdge*) override {}
-        void visitFuncDecl(FuncDecl* decl) override { walk(decl->fn->block); }
-        void visitClassDecl(ClassDecl* decl) override {
-            for (auto& [method, slot] : decl->methods | std::views::values) walk(method.code->block);
+        void visit(expr_stmt& stmt) override { walk(stmt.expr); }
+        void visit(spawn_stmt& stmt) override { walk(stmt.call); }
+        void visit(return_stmt& stmt) override { walk(stmt.expr); }
+        void visit(uncond_jump&) override {}
+        void visit(if_stmt& stmt) override { walk(stmt.cond); walk(stmt.then_block); walk(stmt.else_block); }
+        void visit(while_stmt& stmt) override { walk(stmt.cond); walk(stmt.loop_body); walk(stmt.after_loop_expr); }
+        void visit(switch_stmt& stmt) override { walk(stmt.cond); for (auto& body : stmt.cases) walk(body); }
+        void visit(scope_edge&) override {}
+        void visit(func_decl& decl) override { walk(decl.fn->block); }
+        void visit(class_decl& decl) override {
+            for (auto& [method, slot] : decl.methods | std::views::values) walk(method.code->block);
         }
     };
 }

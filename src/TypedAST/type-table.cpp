@@ -37,7 +37,7 @@ namespace types::table {
         { { NOT_NIL, ANY }, TRUE },
         { { ANY, NOT_NIL }, TRUE }
     };
-    vector<rule> is(const ClassType& klass) {
+    vector<rule> is(const class_type& klass) {
         return {
             { { klass.instances }, TRUE },
             { { anything_but(klass.instances) }, FALSE }
@@ -89,16 +89,16 @@ static const ankerl::unordered_dense::map<string, rule> natives {
     { "mtx_unlock", { { MUTEX }, NIL } }
 };
 
-const rule* table::native(const FunctionType& func) {
+const rule* table::native(const function_type& func) {
     // Functions of the program have a . in their name
     auto native = natives.find(func.name);
     return native == natives.end() ? nullptr : &native->second;
 }
 
-ankerl::unordered_dense::map<string, std::shared_ptr<FunctionType>>& types::native_functions() {
+ankerl::unordered_dense::map<string, std::shared_ptr<function_type>>& types::native_functions() {
     static auto functions = [] {
-        ankerl::unordered_dense::map<string, std::shared_ptr<FunctionType>> result;
-        for (auto& [name, rule] : natives) result.emplace(name, std::make_shared<FunctionType>(name, rule.operands.size()));
+        ankerl::unordered_dense::map<string, std::shared_ptr<function_type>> result;
+        for (auto& [name, rule] : natives) result.emplace(name, std::make_shared<function_type>(name, rule.operands.size()));
         return result;
     }();
     return functions;

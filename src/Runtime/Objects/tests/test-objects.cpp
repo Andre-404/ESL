@@ -621,10 +621,10 @@ TEST(Instance, FindAndCopy) {
         ASSERT_TRUE(is_val(gc::read_ref(copy->get_fields()[1]), 61));
     }
 
-    comp_class base = { .classHierarchyStart = 4, .classHierarchyEnd = 9 };
+    comp_class base = { .class_hierarchy_start = 4, .class_hierarchy_end = 9 };
     EXPECT_TRUE(inst->instance_of(&base));
     EXPECT_TRUE(inst->instance_of(&fake_class.klass));
-    comp_class sub = { .classHierarchyStart = 6, .classHierarchyEnd = 7 };
+    comp_class sub = { .class_hierarchy_start = 6, .class_hierarchy_end = 7 };
     EXPECT_FALSE(inst->instance_of(&sub));
 }
 

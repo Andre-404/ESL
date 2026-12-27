@@ -27,12 +27,12 @@ rt_arr_store* rt_arr::reserve(uint64_t min_cap) {
     return _new;
 }
 
-void rt_arr::push(Value item){
+void rt_arr::push(Value item) {
     reserve(uint64_t(_size) + 1)->set(_size, item);
     _size++;
 }
 
-void rt_arr::append(rt_arr* other){
+void rt_arr::append(rt_arr* other) {
     auto cnt = other->_size;
     auto store = reserve(uint64_t(_size) + cnt);
     // After reserve, which replaces the storage if other is this array
@@ -41,7 +41,7 @@ void rt_arr::append(rt_arr* other){
     _size += cnt;
 }
 
-Value rt_arr::pop(){
+Value rt_arr::pop() {
     if (_size == 0) return val_null;
     auto data = get_store()->get_data();
     Value item = gc::read_ref(data[--_size]);
@@ -50,7 +50,7 @@ Value rt_arr::pop(){
     return item;
 }
 
-void rt_arr::resize(uint32_t new_size, Value fill){
+void rt_arr::resize(uint32_t new_size, Value fill) {
     if (new_size == _size) return;
     if (new_size < _size) {
         get_store()->fill(new_size, _size - new_size, 0);
@@ -61,7 +61,7 @@ void rt_arr::resize(uint32_t new_size, Value fill){
     _size = new_size;
 }
 
-void rt_arr::insert(uint32_t index, Value item){
+void rt_arr::insert(uint32_t index, Value item) {
     if (index >= _size) { push(item); return; }
     auto store = reserve(uint64_t(_size) + 1);
     store->shift(index + 1, index, _size - index);
@@ -69,7 +69,7 @@ void rt_arr::insert(uint32_t index, Value item){
     _size++;
 }
 
-void rt_arr::erase(uint32_t index, uint32_t cnt){
+void rt_arr::erase(uint32_t index, uint32_t cnt) {
     if (index >= _size) return;
     cnt = std::min(cnt, _size - index);
     auto store = get_store();
@@ -78,11 +78,11 @@ void rt_arr::erase(uint32_t index, uint32_t cnt){
     store->fill(_size, cnt, 0);
 }
 
-void rt_arr::fill(Value val, uint32_t from, uint32_t cnt){
+void rt_arr::fill(Value val, uint32_t from, uint32_t cnt) {
     if (from < _size) get_store()->fill(from, std::min(cnt, _size - from), val);
 }
 
-void rt_arr::reverse(){
+void rt_arr::reverse() {
     auto store = get_store();
     auto data = get_data();
     for (uint32_t i = 0; i < data.size() / 2; i++) {
@@ -95,7 +95,7 @@ void rt_arr::reverse(){
 }
 
 // Merge sort between two private copies, so nothing less does can invalidate them
-void rt_arr::sort(function_ref<bool(Value, Value)> less){
+void rt_arr::sort(function_ref<bool(Value, Value)> less) {
     auto old = get_store();
     size_t n = _size;
     auto from = rt_arr_store::alloc(n, old->get_data().first(n), old->has_obj());
@@ -119,20 +119,20 @@ void rt_arr::sort(function_ref<bool(Value, Value)> less){
     _size = n;
 }
 
-void rt_arr::clear(){
+void rt_arr::clear() {
     auto store = get_store();
     store->fill(0, store->get_data().size(), 0);
     _size = 0;
 }
 
-rt_arr* rt_arr::slice(uint32_t from, uint32_t to){
+rt_arr* rt_arr::slice(uint32_t from, uint32_t to) {
     to = std::min(to, _size);
     from = std::min(from, to);
     auto store = get_store();
     return gc::esl_make_gc<rt_arr>(0, store->get_data().subspan(from, to - from), store->has_obj());
 }
 
-int64_t rt_arr::find(Value val, uint32_t from){
+int64_t rt_arr::find(Value val, uint32_t from) {
     auto data = get_data();
     for (size_t i = from; i < data.size(); i++) {
         if (equals(gc::read_ref(data[i]), val)) return i;
@@ -141,7 +141,7 @@ int64_t rt_arr::find(Value val, uint32_t from){
     return -1;
 }
 
-bool rt_arr::compare(rt_arr* other){
+bool rt_arr::compare(rt_arr* other) {
     auto a = get_data(), b = other->get_data();
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); i++) {
@@ -151,7 +151,7 @@ bool rt_arr::compare(rt_arr* other){
     return true;
 }
 
-rt_string* rt_arr::join(rt_string* sep){
+rt_string* rt_arr::join(rt_string* sep) {
     string str;
     auto data = get_data();
     for (size_t i = 0; i < data.size(); i++) {

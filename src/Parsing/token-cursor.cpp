@@ -1,13 +1,13 @@
 #include "token-cursor.h"
-#include "../ErrorHandling/errorHandler.h"
+#include "../ErrorHandling/error-handler.h"
 #include "../Includes/fmt/format.h"
 
 using namespace AST;
-using enum TokenType;
+using enum token_type;
 
-parse_error AST::report(errorHandler::ErrorHandler* errors, const Token& token, string_view msg) {
+parse_error AST::report(error_handling::error_handler* errors, const Token& token, string_view msg) {
     // The scanner already reported the error at an ERROR token
-    if (errors && token.type != ERROR) errors->reportError(msg, token);
+    if (errors && token.type != ERROR) errors->report_error(msg, token);
     return {};
 }
 
@@ -27,7 +27,7 @@ const Token& token_cursor::advance() {
     return token;
 }
 
-const Token& token_cursor::consume(TokenType type, string_view msg) {
+const Token& token_cursor::consume(token_type type, string_view msg) {
     if (!check(type)) throw error(peek(), msg);
     return advance();
 }
@@ -43,7 +43,7 @@ vector<Token> token_cursor::token_tree() {
 
     vector<Token> tree;
     // Closing brackets still to come
-    vector<TokenType> closers;
+    vector<token_type> closers;
     do {
         if (at_end()) throw error(previous(), "Unexpected end of file.");
         switch (peek().type) {
@@ -54,13 +54,13 @@ vector<Token> token_cursor::token_tree() {
             case RIGHT_BRACE:
             case RIGHT_BRACKET:
                 if (closers.back() != peek().type)
-                    throw error(peek(), fmt::format("Unexpected '{}' in token tree.", peek().getLexeme()));
+                    throw error(peek(), fmt::format("Unexpected '{}' in token tree.", peek().get_lexeme()));
                 closers.pop_back();
                 break;
             default: break;
         }
         tree.push_back(advance());
-        tree.back().isPartOfMacro = true;
+        tree.back().is_part_of_macro = true;
     } while (!closers.empty());
     return tree;
 }

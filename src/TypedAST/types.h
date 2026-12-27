@@ -172,25 +172,25 @@ namespace types {
         type elements;
     };
 
-    struct FunctionType : alloc_site {
+    struct function_type : alloc_site {
         string name;
         // The arguments of all calls, grows during type inference
         // Useful for optimizing functions that are only ever called with the same typed arguments
         vector<type> params;
         type result;
 
-        FunctionType(string name, size_t param_count) : alloc_site(FUNCTION), name(std::move(name)), params(param_count) {}
+        function_type(string name, size_t param_count) : alloc_site(FUNCTION), name(std::move(name)), params(param_count) {}
     };
 
     // As a site it stands for all instances of exactly this class, no matter where they are made
-    struct ClassType : alloc_site {
+    struct class_type : alloc_site {
         struct field {
             // Everything that's ever stored in this field
             type values;
             uint32_t slot;
         };
         struct method {
-            std::shared_ptr<FunctionType> func;
+            std::shared_ptr<function_type> func;
             uint32_t slot;
         };
         // Key of a member in fields and methods, private ones start with "priv."
@@ -202,21 +202,21 @@ namespace types {
         std::unordered_map<string, method> methods;
         string name;
         string ctor;
-        std::shared_ptr<ClassType> parent;
+        std::shared_ptr<class_type> parent;
         // Id of the class is `first`, ids of its subclasses are in [first, last]
         int first = 0;
         int last = 0;
         // Instances of this class and its subclasses
         type instances;
 
-        ClassType() : alloc_site(INSTANCE) {}
-        void inherit(const std::shared_ptr<ClassType> _parent){
-            parent = _parent;
+        class_type() : alloc_site(INSTANCE) {}
+        void inherit(std::shared_ptr<class_type> from) {
+            parent = std::move(from);
             methods = parent->methods;
             fields = parent->fields;
         }
         // Null if neither the class nor its ancestors have one
-        FunctionType* constructor() const {
+        function_type* constructor() const {
             auto method = methods.find(ctor);
             return method == methods.end() ? nullptr : method->second.func.get();
         }
@@ -229,19 +229,19 @@ namespace types {
             | std::views::filter([=](alloc_site* site) { return bool(site->value_kind & kinds); })
             | std::views::transform([](alloc_site* site) { return static_cast<T*>(site); });
     }
-    inline auto functions(const type& ty) { return sites_as<FunctionType>(ty, FUNCTION); }
+    inline auto functions(const type& ty) { return sites_as<function_type>(ty, FUNCTION); }
     inline auto collections(const type& ty) { return sites_as<collection_site>(ty, ARRAY | HASHMAP); }
     inline auto instances(const type& ty) { return sites_as<alloc_site>(ty, INSTANCE); }
-    inline ClassType& class_of(alloc_site& instance) { return static_cast<ClassType&>(instance.part_of ? *instance.part_of : instance); }
+    inline class_type& class_of(alloc_site& instance) { return static_cast<class_type&>(instance.part_of ? *instance.part_of : instance); }
     // Returns a set of classes, dedupes if we have more than one `new` of the same class
-    inline vector<ClassType*> classes(const type& ty) {
-        vector<ClassType*> result;
+    inline vector<class_type*> classes(const type& ty) {
+        vector<class_type*> result;
         for (auto instance : instances(ty))
             if (auto klass = &class_of(*instance); !std::ranges::contains(result, klass)) result.push_back(klass);
         return result;
     }
     // Null if it can be more than one function, or an unknown one
-    inline FunctionType* single_function(const type& ty) {
+    inline function_type* single_function(const type& ty) {
         if (ty.has_unknown_site(FUNCTION)) return nullptr;
         auto all = functions(ty);
         return std::ranges::distance(all) == 1 ? all.front() : nullptr;

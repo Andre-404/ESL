@@ -3,8 +3,8 @@
 #include <span>
 
 namespace CFG {
-    using var_ptr = shared_ptr<VarDecl>;
-    using class_ptr = shared_ptr<types::ClassType>;
+    using var_ptr = shared_ptr<var_decl>;
+    using class_ptr = shared_ptr<types::class_type>;
     using finished_modules = unordered_map<const AST::ast_module*, const typed_module*>;
 
     // Builds the typed AST of one module.
@@ -16,17 +16,17 @@ namespace CFG {
         // A function whose body is being built
         struct function {
             function* enclosing = nullptr;
-            shared_ptr<Function> code;
+            shared_ptr<typed_function> code;
             // Null outside of classes. A closure in a method has the class of the method
             class_ptr klass;
-            Block* block = &code->block;
+            typed_block* block = &code->block;
             // The first one has the captured variables, the last one is the innermost
             vector<scope> scopes = vector<scope>(1);
         };
 
         const AST::ast_module& _ast;
         const finished_modules& _finished;
-        errorHandler::ErrorHandler& _errors;
+        error_handling::error_handler& _errors;
         typed_module_ptr _module;
         // Top-level names of this module, private ones too
         unordered_map<string, symbol> _symbols;
@@ -34,23 +34,23 @@ namespace CFG {
         // The innermost function
         function* _func = nullptr;
         // What the last visited expression was built into
-        exprPtr _result;
+        expr_ptr _result;
 
-        void add(nodePtr node) { _func->block->stmts.push_back(std::move(node)); }
+        void add(node_ptr node) { _func->block->stmts.push_back(std::move(node)); }
         void begin_scope(const Token& location);
         void end_scope(const Token& location);
         // Builds statements into the current block, up to the first one that always leaves it
         void build_stmts(std::span<const AST::ast_node_ptr> stmts);
-        Block build_block(AST::ast_node& stmt);
-        shared_ptr<Function> build_function(shared_ptr<types::FunctionType> type, const vector<Token>& params,
+        typed_block build_block(AST::ast_node& stmt);
+        shared_ptr<typed_function> build_function(shared_ptr<types::function_type> type, const vector<Token>& params,
             AST::block_stmt& body, class_ptr klass = nullptr);
 
         // In names.cpp
-        string full_name(const Token& name) { return _ast.name + "." + name.getLexeme(); }
+        string full_name(const Token& name) { return _ast.name + "." + name.get_lexeme(); }
         bool is_top_level() { return _func->scopes.size() == 1; }
         // Names a variable that can't be used until it's defined
         void declare(const Token& name);
-        var_ptr define(const Token& keyword, const Token& name, VarType type);
+        var_ptr define(const Token& keyword, const Token& name, var_kind type);
         // Null if there is no such name, that's only an error if the name has a module
         const symbol* find_symbol(const AST::qualified_name& name);
         // These two return null if there is no such variable, and a placeholder after an error
@@ -64,12 +64,12 @@ namespace CFG {
         string find_member(const Token& name, bool is_store);
         // Key of object.field
         string field_key(const AST::ast_node_ptr& object, const Token& field, bool is_store);
-        exprPtr implicit_this(const Token& member);
-        exprPtr read_var(const AST::qualified_name& name);
+        expr_ptr implicit_this(const Token& member);
+        expr_ptr read_var(const AST::qualified_name& name);
 
         // In expressions.cpp
-        exprPtr build_expr(const AST::ast_node_ptr& expr);
-        vector<exprPtr> build_exprs(const vector<AST::ast_node_ptr>& exprs);
+        expr_ptr build_expr(const AST::ast_node_ptr& expr);
+        vector<expr_ptr> build_exprs(const vector<AST::ast_node_ptr>& exprs);
         void visit(AST::assignment_expr& expr) override;
         void visit(AST::set_field_expr& expr) override;
         void visit(AST::set_index_expr& expr) override;
@@ -107,7 +107,7 @@ namespace CFG {
         void visit(AST::case_stmt& _case) override;
         void visit(AST::return_stmt& stmt) override;
     public:
-        module_builder(const AST::ast_module& ast, const finished_modules& finished, errorHandler::ErrorHandler& errors)
+        module_builder(const AST::ast_module& ast, const finished_modules& finished, error_handling::error_handler& errors)
             : _ast(ast), _finished(finished), _errors(errors),
             _module(std::make_unique<typed_module>(ast.file, ast.name)) {}
 

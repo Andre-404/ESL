@@ -16,9 +16,9 @@ rt_arr_store::rt_arr_store(uint32_t cap, uint32_t zero_start)
     }
 }
 
-rt_arr_store* rt_arr_store::alloc(uint64_t desiredSize, std::span<Value> init, bool has_obj){
-    if (desiredSize > (1ull << 31)) rt_error("Array is too long, it can hold up to 2^31 elements.", +runtimeErrorType::PLAIN, 0, 0, 0);
-    auto capacity = std::bit_ceil(desiredSize);
+rt_arr_store* rt_arr_store::alloc(uint64_t desired_size, std::span<Value> init, bool has_obj) {
+    if (desired_size > (1ull << 31)) rt_error("Array is too long, it can hold up to 2^31 elements.", +rt_error_type::PLAIN, 0, 0, 0);
+    auto capacity = std::bit_ceil(desired_size);
     // Small optimization for non obj storing arrays, so that we dont write to the same memory twice
     auto store = gc::esl_make_gc<rt_arr_store>(
         capacity * sizeof(Value), capacity, has_obj ? 0 : init.size()

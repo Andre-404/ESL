@@ -1,10 +1,10 @@
 #pragma once
 #include <concepts>
 #include <span>
-#include "../moduleDefs.h"
+#include "../module-defs.h"
 
-namespace errorHandler {
-    class ErrorHandler;
+namespace error_handling {
+    class error_handler;
 }
 
 namespace AST {
@@ -14,15 +14,15 @@ namespace AST {
     };
 
     // Reports msg at token and returns the exception to throw. Null errors reports nothing
-    parse_error report(errorHandler::ErrorHandler* errors, const Token& token, string_view msg);
+    parse_error report(error_handling::error_handler* errors, const Token& token, string_view msg);
 
     // Position in a list of tokens
     class token_cursor {
         std::span<const Token> _tokens;
-        errorHandler::ErrorHandler* _errors;
+        error_handling::error_handler* _errors;
         size_t _pos;
     public:
-        token_cursor(std::span<const Token> tokens, errorHandler::ErrorHandler* errors, size_t pos = 0)
+        token_cursor(std::span<const Token> tokens, error_handling::error_handler* errors, size_t pos = 0)
             : _tokens(tokens), _errors(errors), _pos(pos) {}
 
         size_t pos() const { return _pos; }
@@ -32,17 +32,17 @@ namespace AST {
         const Token& advance();
 
         // True if the current token has one of the types
-        bool check(std::same_as<TokenType> auto... types) const {
+        bool check(std::same_as<token_type> auto... types) const {
             return !at_end() && ((_tokens[_pos].type == types) || ...);
         }
         // Moves past the current token if it has one of the types
-        bool match(std::same_as<TokenType> auto... types) {
+        bool match(std::same_as<token_type> auto... types) {
             if (!check(types...)) return false;
             _pos++;
             return true;
         }
         // Moves past a token of the given type, anything else is an error
-        const Token& consume(TokenType type, string_view msg);
+        const Token& consume(token_type type, string_view msg);
 
         // Reads a bracketed group of tokens, brackets included
         vector<Token> token_tree();

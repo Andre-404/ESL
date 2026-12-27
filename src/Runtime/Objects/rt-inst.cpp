@@ -14,12 +14,12 @@ rt_inst::rt_inst(rt_inst* other) : rt_obj(tag), _klass(other->_klass) {
 static Value interned(rt_string* name) { return encode_obj(string_interner::get().check_interned(name)); }
 
 Value* rt_inst::find_field(rt_string* name) {
-    auto idx = _klass->getField(interned(name));
+    auto idx = _klass->get_field(interned(name));
     return idx < 0 ? nullptr : &get_fields()[idx];
 }
 
 rt_closure* rt_inst::find_method(rt_string* name) {
-    auto idx = _klass->getMethod(interned(name));
+    auto idx = _klass->get_method(interned(name));
     return idx < 0 ? nullptr : _klass->method(idx);
 }
 

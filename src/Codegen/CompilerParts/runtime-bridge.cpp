@@ -1,4 +1,4 @@
-#include "RuntimeBridge.h"
+#include "runtime-bridge.h"
 #include "../../Runtime/value.h"
 #include "../../Runtime/ConcurrentGC/TCB.h"
 #include "../../Includes/fmt/core.h"
@@ -106,7 +106,7 @@ runtime_bridge::runtime_bridge(llvm::IRBuilder<>& b, llvm::Module& mod, const ll
     build_ir_helpers();
 }
 
-llvm::Type* runtime_bridge::eslValType(llvm::LLVMContext& ctx) {
+llvm::Type* runtime_bridge::esl_val_type(llvm::LLVMContext& ctx) {
     return llvm::PointerType::get(ctx, 1);
 }
 
@@ -147,7 +147,7 @@ void runtime_bridge::create_types() {
         { obj, ptr }
     );
 
-    // Compiler-only: rt_closure padded out so an array of them keeps every element 16 byte aligned
+    // compiler-only: rt_closure padded out so an array of them keeps every element 16 byte aligned
     make(bridge_ty::rt_closure_aligned, "rt_closure_aligned",
         { _types[+bridge_ty::rt_closure], i64 }
     );
@@ -172,10 +172,10 @@ uint64_t runtime_bridge::trailing_off(bridge_ty ty) const {
 
 llvm::MDNode* runtime_bridge::fixed_slot(bridge_ty owner) const {
     std::optional<object::rt_type> tag;
-    if (owner == RtString::layout) tag = RtString::tag;
-    else if (owner == RtArr::layout) tag = RtArr::tag;
-    else if (owner == RtClosure::layout) tag = RtClosure::tag;
-    else if (owner == RtInst::layout) tag = RtInst::tag;
+    if (owner == rt_string_ref::layout) tag = rt_string_ref::tag;
+    else if (owner == rt_arr_ref::layout) tag = rt_arr_ref::tag;
+    else if (owner == rt_closure_ref::layout) tag = rt_closure_ref::tag;
+    else if (owner == rt_inst_ref::layout) tag = rt_inst_ref::tag;
     if (!tag) return nullptr;
     auto masks = obj_type_masks(*tag);
     auto md = [&](uint64_t v) { return llvm::ConstantAsMetadata::get(_b.getInt64(v)); };
@@ -205,35 +205,35 @@ void runtime_bridge::verify_layouts() const {
     };
 
     for (const auto& e : entries) {
-        auto llvmSize = _DL.getTypeAllocSize(_types[+e.ty]);
-        if (llvmSize != e.cpp_size)
+        auto llvm_size = _DL.getTypeAllocSize(_types[+e.ty]);
+        if (llvm_size != e.cpp_size)
             bridge_abort(fmt::format(
-                "layout drift in {}: the mirror is {} bytes, C++ says {}. ", e.name, llvmSize, e.cpp_size
+                "layout drift in {}: the mirror is {} bytes, C++ says {}. ", e.name, llvm_size, e.cpp_size
             ));
         // The mirror may be *less* strictly aligned than the C++ type (comp_class is alignas(16)
         // while LLVM only infers 8 from its members)
-        auto llvmAlign = _DL.getABITypeAlign(_types[+e.ty]).value();
-        if (llvmAlign <= e.cpp_align) continue;
+        auto llvm_align = _DL.getABITypeAlign(_types[+e.ty]).value();
+        if (llvm_align <= e.cpp_align) continue;
 
         bridge_abort(fmt::format(
-            "alignment drift in {}: the mirror wants {}, C++ only guarantees {}.", e.name, llvmAlign, e.cpp_align
+            "alignment drift in {}: the mirror wants {}, C++ only guarantees {}.", e.name, llvm_align, e.cpp_align
         ));
     }
 
     struct class_field { unsigned idx; const char* name; size_t cpp_off; };
-    const class_field classFields[] = {
-        { 0, "methodArrLen",        offsetof(object::comp_class, methodArrLen) },
-        { 1, "fieldsArrLen",        offsetof(object::comp_class, fieldsArrLen) },
-        { 2, "classHierarchyStart", offsetof(object::comp_class, classHierarchyStart) },
-        { 3, "classHierarchyEnd",   offsetof(object::comp_class, classHierarchyEnd) },
-        { 4, "name",                offsetof(object::comp_class, name) },
-        { 5, "getMethod",           offsetof(object::comp_class, getMethod) },
-        { 6, "getField",            offsetof(object::comp_class, getField) },
+    const class_field class_fields[] = {
+        { 0, "method_arr_len",        offsetof(object::comp_class, method_arr_len) },
+        { 1, "fields_arr_len",        offsetof(object::comp_class, fields_arr_len) },
+        { 2, "class_hierarchy_start", offsetof(object::comp_class, class_hierarchy_start) },
+        { 3, "class_hierarchy_end",   offsetof(object::comp_class, class_hierarchy_end) },
+        { 4, "name",                  offsetof(object::comp_class, name) },
+        { 5, "get_method",            offsetof(object::comp_class, get_method) },
+        { 6, "get_field",             offsetof(object::comp_class, get_field) },
     };
-    for (const auto& f : classFields) {
+    for (const auto& f : class_fields) {
         auto off = field_off(bridge_ty::comp_class, f.idx);
         if (off == f.cpp_off) continue;
-        
+
         bridge_abort(fmt::format(
             "layout drift in comp_class::{}: the mirror puts it at {}, C++ at {}.", f.name, off, f.cpp_off
         ));
@@ -266,8 +266,8 @@ llvm::Function* runtime_bridge::fn(const std::string& name) const {
 }
 
 llvm::CallInst* runtime_bridge::call(const std::string& name, llvm::ArrayRef<llvm::Value*> args,
-                                    const llvm::Twine& valName) const {
-    return _b.CreateCall(fn(name), args, valName);
+    const llvm::Twine& val_name) const {
+    return _b.CreateCall(fn(name), args, val_name);
 }
 
 llvm::Function* runtime_bridge::define_fn(
@@ -283,8 +283,8 @@ llvm::Function* runtime_bridge::define_fn(
 
 void runtime_bridge::declare_runtime_functions() {
     auto& c = ctx();
-    auto val = eslValType();
-    auto voidTy = llvm::Type::getVoidTy(c);
+    auto val = esl_val_type();
+    auto void_ty = llvm::Type::getVoidTy(c);
     auto i8 = llvm::Type::getInt8Ty(c);
     auto i32 = llvm::Type::getInt32Ty(c);
     auto i64 = llvm::Type::getInt64Ty(c);
@@ -309,10 +309,10 @@ void runtime_bridge::declare_runtime_functions() {
     // TODO: dllimport is only meaningful on windows
     auto declare = [&](
         const char* name, llvm::Type* ret, std::initializer_list<llvm::Type*> args,
-        llvm::ArrayRef<llvm::Attribute::AttrKind> attrs = {}, bool isVarArg = false
+        llvm::ArrayRef<llvm::Attribute::AttrKind> attrs = {}, bool is_var_arg = false
     ) {
         auto* f = llvm::Function::Create(
-            llvm::FunctionType::get(ret, args, isVarArg),
+            llvm::FunctionType::get(ret, args, is_var_arg),
             llvm::Function::ExternalLinkage, name, _mod
         );
         f->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
@@ -320,9 +320,9 @@ void runtime_bridge::declare_runtime_functions() {
         return f;
     };
 
-    auto err = declare("rt_error", voidTy, { ptr, i8, i64, i64, i64 }, {
-        llvm::Attribute::NoReturn,  llvm::Attribute::Cold,     llvm::Attribute::NoUnwind,
-        llvm::Attribute::NoFree,    llvm::Attribute::NoRecurse, llvm::Attribute::MustProgress,
+    auto err = declare("rt_error", void_ty, { ptr, i8, i64, i64, i64 }, {
+        llvm::Attribute::NoReturn, llvm::Attribute::Cold,      llvm::Attribute::NoUnwind,
+        llvm::Attribute::NoFree,   llvm::Attribute::NoRecurse, llvm::Attribute::MustProgress,
         llvm::Attribute::NoCallback
     });
     // Everything it needs beyond the format string is passed by value
@@ -333,74 +333,74 @@ void runtime_bridge::declare_runtime_functions() {
 
     // From the C standard library
     declare("printf", i32, { ptr }, { llvm::Attribute::NoUnwind }, true);
-    declare("exit", voidTy, { i32 },
+    declare("exit", void_ty, { i32 },
         { llvm::Attribute::NoReturn, llvm::Attribute::NoUnwind, llvm::Attribute::Cold }
     );
 
     boxed_ret(declare("str_add", val, { val, val }, may_gc_fn));
 
-    auto strCmp = declare("str_cmp", val, { val, val }, total_fn);
+    auto str_cmp = declare("str_cmp", val, { val, val }, total_fn);
     // Strings are immutable, so two compares of the same pair can be folded into one
-    strCmp->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
-    boxed_ret(strCmp);
+    str_cmp->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
+    boxed_ret(str_cmp);
 
     // Invoked from safepoint_poll once the thread has been asked to stop. Cold so the taken branch
     // gets laid out out of line even if the llvm.expect metadata gets dropped along the way
-    declare("safepoint", voidTy, {}, {
+    declare("safepoint", void_ty, {}, {
         llvm::Attribute::NoUnwind, llvm::Attribute::Cold, llvm::Attribute::WillReturn,
         llvm::Attribute::MustProgress
     });
 
-    auto allocArr = declare("alloc_arr", val, { i32 }, may_gc_fn);
-    allocArr->addParamAttr(0, llvm::Attribute::NoUndef);
-    boxed_ret(allocArr);
+    auto alloc_arr = declare("alloc_arr", val, { i32 }, may_gc_fn);
+    alloc_arr->addParamAttr(0, llvm::Attribute::NoUndef);
+    boxed_ret(alloc_arr);
 
-    auto gcInit = declare("gc_init", ptr, { ptr }, { llvm::Attribute::NoUnwind });
-    gcInit->addParamAttr(0, llvm::Attribute::NonNull);
-    gcInit->addRetAttr(llvm::Attribute::NonNull);
-    gcInit->addRetAttr(llvm::Attribute::NoUndef);
+    auto gc_init = declare("gc_init", ptr, { ptr }, { llvm::Attribute::NoUnwind });
+    gc_init->addParamAttr(0, llvm::Attribute::NonNull);
+    gc_init->addRetAttr(llvm::Attribute::NonNull);
+    gc_init->addRetAttr(llvm::Attribute::NoUndef);
 
-    declare("intern_str", voidTy, { val }, may_gc_fn);
+    declare("intern_str", void_ty, { val }, may_gc_fn);
 
-    declare("gc_add_root", voidTy, { ptr }, may_gc_fn)
+    declare("gc_add_root", void_ty, { ptr }, may_gc_fn)
         ->addParamAttr(0, llvm::Attribute::NonNull);
 
-    auto* mkInst = declare("create_inst", ptr, { ptr, ptr }, may_gc_fn);
-    mkInst->addFnAttr(llvm::Attribute::NoRecurse);
-    fresh_ret(mkInst, sizeof(object::rt_inst));
+    auto* mk_inst = declare("create_inst", ptr, { ptr, ptr }, may_gc_fn);
+    mk_inst->addFnAttr(llvm::Attribute::NoRecurse);
+    fresh_ret(mk_inst, sizeof(object::rt_inst));
     // The class is stored into the instance, so it is captured. The field template is only copied out of
-    mkInst->addParamAttr(0, llvm::Attribute::NonNull);
-    mkInst->addParamAttr(0, llvm::Attribute::ReadOnly);
-    mkInst->addParamAttr(1, llvm::Attribute::NonNull);
-    mkInst->addParamAttr(1, llvm::Attribute::ReadOnly);
-    mkInst->addParamAttr(1, no_capture(c));
+    mk_inst->addParamAttr(0, llvm::Attribute::NonNull);
+    mk_inst->addParamAttr(0, llvm::Attribute::ReadOnly);
+    mk_inst->addParamAttr(1, llvm::Attribute::NonNull);
+    mk_inst->addParamAttr(1, llvm::Attribute::ReadOnly);
+    mk_inst->addParamAttr(1, no_capture(c));
 
     // fn ptr, arity, name, freevar count. The env comes back zeroed
     fresh_ret(declare("create_closure", ptr, { ptr, i8, ptr, i32 }, may_gc_fn), sizeof(object::rt_closure));
-    
+
     // First arg is the field count, followed by that many {Value(string), Value} pairs
     boxed_ret(declare("create_hashmap", val, { i32 }, may_gc_fn, true));
     // Only probes the table and reads the value out with read_ref, it never allocates
     declare("hashmap_get", val, { ptr, ptr }, total_fn)->setOnlyReadsMemory();
-    declare("hashmap_set", voidTy, { ptr, ptr, val }, may_gc_fn);
+    declare("hashmap_set", void_ty, { ptr, ptr, val }, may_gc_fn);
 
     // wrapper fn ptr, alloca holding the args, argc. No nocallback and no nosync: the wrapper is a
     // function from this module and this starts it running on another thread
-    auto* newThd = declare("create_new_thd", voidTy, { ptr, ptr, i64 }, { llvm::Attribute::NoUnwind });
+    auto* new_thd = declare("create_new_thd", void_ty, { ptr, ptr, i64 }, { llvm::Attribute::NoUnwind });
     // The args are copied out rather than kept
-    newThd->addParamAttr(1, llvm::Attribute::ReadOnly);
-    newThd->addParamAttr(1, no_capture(c));
+    new_thd->addParamAttr(1, llvm::Attribute::ReadOnly);
+    new_thd->addParamAttr(1, no_capture(c));
 
     // frame address, the tcb handle handed over by create_new_thd, the slots it copies the start args to
-    declare("thd_init", voidTy, { ptr, ptr, ptr }, { llvm::Attribute::NoUnwind });
-    declare("thd_destruct", voidTy, {}, { llvm::Attribute::NoUnwind });
+    declare("thd_init", void_ty, { ptr, ptr, ptr }, { llvm::Attribute::NoUnwind });
+    declare("thd_destruct", void_ty, {}, { llvm::Attribute::NoUnwind });
 
     // Only reached once the write barrier's buffer is full
-    declare("flush_wb", voidTy, {}, {
+    declare("flush_wb", void_ty, {}, {
         llvm::Attribute::NoUnwind, llvm::Attribute::Cold, llvm::Attribute::WillReturn,
         llvm::Attribute::MustProgress
     });
-    declare("end_program", voidTy, {}, { llvm::Attribute::NoUnwind });
+    declare("end_program", void_ty, {}, { llvm::Attribute::NoUnwind });
 
     // Slow paths of gc_read_val/gc_read_ptr: (slot, what was in it), return the fixed reference.
     // Declared as only reading, although they CAS the fixed reference into the slot: that write
@@ -409,7 +409,7 @@ void runtime_bridge::declare_runtime_functions() {
     // wait for this one, and stop CSE across barriers
     for (auto [name, ty] : { std::pair<const char*, llvm::Type*> { "gc_heal_val", val }, { "gc_heal_ptr", ptr } }) {
         auto heal = declare(name, ty, { ptr, ty }, total_fn);
-        // Must match the call sites and the definitions in LLVMHelperExports.h
+        // Must match the call sites and the definitions in llvm-helper-exports.h
         heal->setCallingConv(llvm::CallingConv::PreserveAll);
         heal->addFnAttr(llvm::Attribute::Cold);
         heal->setMemoryEffects(llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::Ref));
@@ -430,8 +430,8 @@ void runtime_bridge::declare_runtime_functions() {
 
 void runtime_bridge::build_ir_helpers() {
     auto& c = ctx();
-    auto val = eslValType();
-    auto voidTy = llvm::Type::getVoidTy(c);
+    auto val = esl_val_type();
+    auto void_ty = llvm::Type::getVoidTy(c);
     auto i1 = llvm::Type::getInt1Ty(c);
     auto i8 = llvm::Type::getInt8Ty(c);
     auto i64 = llvm::Type::getInt64Ty(c);
@@ -439,7 +439,7 @@ void runtime_bridge::build_ir_helpers() {
     const auto priv = llvm::Function::PrivateLinkage;
 
     // ESL val to int
-    auto toI64 = [&](llvm::Value* v) { return _b.CreatePtrToInt(v, _b.getInt64Ty()); };
+    auto to_i64 = [&](llvm::Value* v) { return _b.CreatePtrToInt(v, _b.getInt64Ty()); };
     auto ft = [&](llvm::Type* ret, std::initializer_list<llvm::Type*> args) {
         return llvm::FunctionType::get(ret, args, false);
     };
@@ -454,24 +454,24 @@ void runtime_bridge::build_ir_helpers() {
     });
     define_fn("decode_bool", ft(i1, { val }), priv, [&](llvm::Function* f) {
         // Known to be either val_true or val_false, so a compare is enough
-        _b.CreateRet(_b.CreateICmpEQ(toI64(f->getArg(0)), _b.getInt64(val_true)));
+        _b.CreateRet(_b.CreateICmpEQ(to_i64(f->getArg(0)), _b.getInt64(val_true)));
     });
     define_fn("is_num", ft(i1, { val }), priv, [&](llvm::Function* f) {
         // (x & mask_qnan) != mask_qnan
         auto qnan = _b.getInt64(mask_qnan);
-        _b.CreateRet(_b.CreateICmpNE(_b.CreateAnd(toI64(f->getArg(0)), qnan), qnan));
+        _b.CreateRet(_b.CreateICmpNE(_b.CreateAnd(to_i64(f->getArg(0)), qnan), qnan));
     });
     define_fn("is_bool", ft(i1, { val }), priv, [&](llvm::Function* f) {
         // (x & mask_tag) == tag_bool, like is_bool. Every non-number has tag_bool's bits
-        auto masked = _b.CreateAnd(toI64(f->getArg(0)), _b.getInt64(mask_tag));
+        auto masked = _b.CreateAnd(to_i64(f->getArg(0)), _b.getInt64(mask_tag));
         _b.CreateRet(_b.CreateICmpEQ(masked, _b.getInt64(tag_bool)));
     });
     define_fn("is_null", ft(i1, { val }), priv, [&](llvm::Function* f) {
-        _b.CreateRet(_b.CreateICmpEQ(toI64(f->getArg(0)), _b.getInt64(val_null)));
+        _b.CreateRet(_b.CreateICmpEQ(to_i64(f->getArg(0)), _b.getInt64(val_null)));
     });
     define_fn("is_obj", ft(i1, { val }), priv, [&](llvm::Function* f) {
         // (x & mask_tag) == tag_obj
-        auto masked = _b.CreateAnd(toI64(f->getArg(0)), _b.getInt64(mask_tag));
+        auto masked = _b.CreateAnd(to_i64(f->getArg(0)), _b.getInt64(mask_tag));
         _b.CreateRet(_b.CreateICmpEQ(masked, _b.getInt64(tag_obj)));
     });
     define_fn("is_truthy", ft(i1, { val }), priv, [&](llvm::Function* f) {
@@ -497,8 +497,8 @@ void runtime_bridge::build_ir_helpers() {
         _b.CreateRet(_b.CreateIntrinsic(llvm::Intrinsic::ptrmask, { ptr, i64 }, { p, _b.getInt64(mask_addr) }));
     });
     define_fn("is_rt_type", ft(i1, { val, i8 }), priv, [&](llvm::Function* f) {
-        // (x & (mask_tag | mask_rt_type)) == (tag_obj | expectedType)
-        auto arg = toI64(f->getArg(0));
+        // (x & (mask_tag | mask_rt_type)) == (tag_obj | expected_type)
+        auto arg = to_i64(f->getArg(0));
         auto mask = _b.getInt64(mask_tag | mask_rt_type);
         auto res = _b.CreateAnd(arg, mask, "val.type");
         auto expected = _b.CreateOr(
@@ -510,8 +510,8 @@ void runtime_bridge::build_ir_helpers() {
     // Even though the inliner can figure out that these functions can be inlined and have no effects
     // not having attributes prevents earlier optimizations from getting the most out of their passes
     for (const char* name : { "encode_bool", "encode_null", "decode_bool", "is_num", "is_bool",
-                              "is_null", "is_obj", "is_truthy", "encode_obj", "decode_obj",
-                              "is_rt_type" }) {
+             "is_null", "is_obj", "is_truthy", "encode_obj", "decode_obj",
+             "is_rt_type" }) {
         auto* helper = fn(name);
         add_attrs(helper, total_fn);
         // Since this is just arithmetic it can be speculatable
@@ -548,7 +548,7 @@ void runtime_bridge::build_ir_helpers() {
             auto slot = F->getArg(0);
             auto loaded = _b.CreateAlignedLoad(ty, slot, ref_slot_align, "ref");
             loaded->setAtomic(ref_slot_ordering);
-            auto bits = toI64(loaded);
+            auto bits = to_i64(loaded);
             // Anything but a reference comes back as loaded, after one compare
             if (ty == val) guard(is_ref(bits), "not.ref", [&] { _b.CreateRet(loaded); });
             auto uncolored = _b.CreateXor(bits, read_reg("r14", "good.color"));
@@ -574,12 +574,12 @@ void runtime_bridge::build_ir_helpers() {
     };
 
     auto define_store = [&](const char* name, llvm::Type* ty) {
-        auto* access = define_fn(name, ft(voidTy, { ptr, ty }), priv, [&](llvm::Function* F) {
+        auto* access = define_fn(name, ft(void_ty, { ptr, ty }), priv, [&](llvm::Function* F) {
             auto store = [&](llvm::Value* v) {
                 _b.CreateAlignedStore(v, F->getArg(0), ref_slot_align)->setAtomic(ref_slot_ordering);
                 _b.CreateRetVoid();
             };
-            auto bits = toI64(F->getArg(1));
+            auto bits = to_i64(F->getArg(1));
             // A branch, not a select, so the stored value doesn't wait on the check. The
             // weights keep simplifycfg from sinking the two stores into one select
             auto rare = llvm::MDBuilder(c).createBranchWeights(1, 1000);
@@ -605,10 +605,10 @@ void runtime_bridge::build_ir_helpers() {
 
     // Memory effects stay unknown on purpose: a safepoint is where the collector gets to move
     // objects and rewrite the heap slots pointing at them, so no heap load survives across one
-    auto* poll = define_fn("safepoint_poll", ft(voidTy, {}), llvm::Function::ExternalLinkage,
+    auto* poll = define_fn("safepoint_poll", ft(void_ty, {}), llvm::Function::ExternalLinkage,
         [&](llvm::Function* F) {
-            auto runGCBB = llvm::BasicBlock::Create(c, "runGC", F);
-            auto mergeBB = llvm::BasicBlock::Create(c, "merge", F);
+            auto run_gcbb = llvm::BasicBlock::Create(c, "runGC", F);
+            auto merge_bb = llvm::BasicBlock::Create(c, "merge", F);
 
             auto tcb = _b.CreateIntToPtr(read_reg("r15"), ptr);
 
@@ -623,147 +623,147 @@ void runtime_bridge::build_ir_helpers() {
             cond = _b.CreateIntrinsic(
                 _b.getInt1Ty(), llvm::Intrinsic::expect, { cond, _b.getInt1(false) }
             );
-            _b.CreateCondBr(cond, runGCBB, mergeBB);
+            _b.CreateCondBr(cond, run_gcbb, merge_bb);
 
-            _b.SetInsertPoint(runGCBB);
+            _b.SetInsertPoint(run_gcbb);
             call("safepoint", {});
             _b.CreateRetVoid();
 
-            _b.SetInsertPoint(mergeBB);
+            _b.SetInsertPoint(merge_bb);
             _b.CreateRetVoid();
         });
     poll->addFnAttr(llvm::Attribute::NoUnwind);
-    // Calls to it only appear after O3 (place_safepoints in Optimizer.cpp)
+    // Calls to it only appear after O3 (place_safepoints in optimizer.cpp)
     poll->addFnAttr(late_inline_attr);
 
-    auto* isInstOf = define_fn("is_inst_of_class",
+    auto* is_inst_of = define_fn("is_inst_of_class",
         ft(i1, { val, llvm::Type::getInt32Ty(c), llvm::Type::getInt32Ty(c) }),
         priv, [&](llvm::Function* F) {
-            auto instVal = F->getArg(0);
-            auto subclassIdxStart = F->getArg(1);
-            auto subclassIdxEnd = F->getArg(2);
+            auto inst_val = F->getArg(0);
+            auto subclass_idx_start = F->getArg(1);
+            auto subclass_idx_end = F->getArg(2);
 
             llvm::Value* cond1 = call(
-                "is_rt_type", { instVal, _b.getInt8(+object::rt_type::INSTANCE) }
+                "is_rt_type", { inst_val, _b.getInt8(+object::rt_type::INSTANCE) }
             );
 
-            auto checkTypeBB = llvm::BasicBlock::Create(c, "checkClassType", F);
-            auto notObjBB = llvm::BasicBlock::Create(c, "notObj", F);
+            auto check_type_bb = llvm::BasicBlock::Create(c, "checkClassType", F);
+            auto not_obj_bb = llvm::BasicBlock::Create(c, "notObj", F);
             cond1 = _b.CreateIntrinsic(
                 _b.getInt1Ty(), llvm::Intrinsic::expect, { cond1, _b.getInt1(true) });
-            _b.CreateCondBr(cond1, checkTypeBB, notObjBB);
+            _b.CreateCondBr(cond1, check_type_bb, not_obj_bb);
 
-            _b.SetInsertPoint(checkTypeBB);
-            auto klass = inst(instVal).klass();
+            _b.SetInsertPoint(check_type_bb);
+            auto klass = inst(inst_val).klass();
 
             _b.CreateRet(_b.CreateAnd(
-                _b.CreateICmpUGE(klass.hierarchy_start().load(), subclassIdxStart),
-                _b.CreateICmpULE(klass.hierarchy_end().load(), subclassIdxEnd)
+                _b.CreateICmpUGE(klass.hierarchy_start().load(), subclass_idx_start),
+                _b.CreateICmpULE(klass.hierarchy_end().load(), subclass_idx_end)
             ));
 
-            _b.SetInsertPoint(notObjBB);
+            _b.SetInsertPoint(not_obj_bb);
             _b.CreateRet(_b.getInt1(false));
         });
-    add_attrs(isInstOf, total_fn);
+    add_attrs(is_inst_of, total_fn);
     // Reads the instance's class pointer and that class' hierarchy range, neither of which is ever
     // written after the object is built, so `x is Animal` can be hoisted out of a loop
-    isInstOf->setMemoryEffects(llvm::MemoryEffects::readOnly());
+    is_inst_of->setMemoryEffects(llvm::MemoryEffects::readOnly());
 
-    auto* writeBarrier = define_fn("gc_write_barrier", ft(voidTy, { val }), priv, [&](llvm::Function* F) {
+    auto* write_barrier = define_fn("gc_write_barrier", ft(void_ty, { val }), priv, [&](llvm::Function* F) {
         auto flag = _b.CreateAlignedLoad(i8, _gc_flag, llvm::Align(8));
         flag->setAtomic(llvm::AtomicOrdering::Acquire);
-        auto flagSet = _b.CreateICmpNE(flag, _b.getInt8(0));
-        auto isObjV = call("is_obj", F->getArg(0));
+        auto flag_set = _b.CreateICmpNE(flag, _b.getInt8(0));
+        auto is_obj_v = call("is_obj", F->getArg(0));
 
-        auto inactiveWB = llvm::BasicBlock::Create(c, "inactive", F);
-        auto activeWB = llvm::BasicBlock::Create(c, "active", F);
+        auto inactive_wb = llvm::BasicBlock::Create(c, "inactive", F);
+        auto active_wb = llvm::BasicBlock::Create(c, "active", F);
 
-        auto cond = _b.CreateAnd(flagSet, isObjV);
+        auto cond = _b.CreateAnd(flag_set, is_obj_v);
         cond = _b.CreateIntrinsic(_b.getInt1Ty(), llvm::Intrinsic::expect, { cond, _b.getInt1(false) });
-        _b.CreateCondBr(cond, activeWB, inactiveWB);
+        _b.CreateCondBr(cond, active_wb, inactive_wb);
 
-        _b.SetInsertPoint(inactiveWB);
+        _b.SetInsertPoint(inactive_wb);
         _b.CreateRetVoid();
 
-        _b.SetInsertPoint(activeWB);
+        _b.SetInsertPoint(active_wb);
 
         auto tcb = _b.CreateIntToPtr(read_reg("r15"), ptr);
 
-        auto bufSlot = _b.CreateConstInBoundsGEP1_64(i8, tcb, tcb_wbbuf_off, "tcb.wbbuf");
-        auto buf = _b.CreateAlignedLoad(ptr, bufSlot, llvm::Align(8), "wbbuf");
+        auto buf_slot = _b.CreateConstInBoundsGEP1_64(i8, tcb, tcb_wbbuf_off, "tcb.wbbuf");
+        auto buf = _b.CreateAlignedLoad(ptr, buf_slot, llvm::Align(8), "wbbuf");
 
-        auto cntPtr = _b.CreateConstInBoundsGEP1_64(i8, buf, markbuf_cnt_off, "wbbuf.cnt");
-        auto cnt = _b.CreateAlignedLoad(i64, cntPtr, llvm::Align(8));
-        auto dataPtr = _b.CreateConstInBoundsGEP1_64(i8, buf, markbuf_data_off, "wbbuf.data");
-        auto slot = _b.CreateInBoundsGEP(ptr, dataPtr, cnt);
+        auto cnt_ptr = _b.CreateConstInBoundsGEP1_64(i8, buf, markbuf_cnt_off, "wbbuf.cnt");
+        auto cnt = _b.CreateAlignedLoad(i64, cnt_ptr, llvm::Align(8));
+        auto data_ptr = _b.CreateConstInBoundsGEP1_64(i8, buf, markbuf_data_off, "wbbuf.data");
+        auto slot = _b.CreateInBoundsGEP(ptr, data_ptr, cnt);
 
         // mark_buf::push, `_data[_cnt++] = value`. Must push the same way as gc::write_barrier,
         // the full check only fires on an exact match
         _b.CreateAlignedStore(call("decode_obj", { F->getArg(0) }), slot, llvm::Align(8));
         auto next = _b.CreateAdd(cnt, _b.getInt64(1));
-        _b.CreateAlignedStore(next, cntPtr, llvm::Align(8));
+        _b.CreateAlignedStore(next, cnt_ptr, llvm::Align(8));
 
         auto full = _b.CreateICmpEQ(next, _b.getInt64(markbuf_capacity));
         full = _b.CreateIntrinsic(_b.getInt1Ty(), llvm::Intrinsic::expect, { full, _b.getInt1(false) });
 
-        auto fullBuf = llvm::BasicBlock::Create(c, "full_buf", F);
-        auto partialBuf = llvm::BasicBlock::Create(c, "partial_buf", F);
-        _b.CreateCondBr(full, fullBuf, partialBuf);
+        auto full_buf = llvm::BasicBlock::Create(c, "full_buf", F);
+        auto partial_buf = llvm::BasicBlock::Create(c, "partial_buf", F);
+        _b.CreateCondBr(full, full_buf, partial_buf);
 
-        _b.SetInsertPoint(partialBuf);
+        _b.SetInsertPoint(partial_buf);
         _b.CreateRetVoid();
 
-        _b.SetInsertPoint(fullBuf);
+        _b.SetInsertPoint(full_buf);
         call("flush_wb", {});
         _b.CreateRetVoid();
     });
-    writeBarrier->addFnAttr(llvm::Attribute::NoUnwind);
-    writeBarrier->addFnAttr(llvm::Attribute::NoInline);
-    writeBarrier->addFnAttr(late_inline_attr);
-    writeBarrier->addFnAttr(llvm::Attribute::WillReturn);
-    writeBarrier->addFnAttr(llvm::Attribute::NoCallback);
-    writeBarrier->setMemoryEffects(llvm::MemoryEffects::inaccessibleMemOnly());
+    write_barrier->addFnAttr(llvm::Attribute::NoUnwind);
+    write_barrier->addFnAttr(llvm::Attribute::NoInline);
+    write_barrier->addFnAttr(late_inline_attr);
+    write_barrier->addFnAttr(llvm::Attribute::WillReturn);
+    write_barrier->addFnAttr(llvm::Attribute::NoCallback);
+    write_barrier->setMemoryEffects(llvm::MemoryEffects::inaccessibleMemOnly());
 
-    auto* arrBarrier = define_fn("arr_write_barrier", ft(voidTy, { ptr, val }), priv, [&](llvm::Function* F) {
-        auto isObjV = call("is_obj", F->getArg(1));
+    auto* arr_barrier = define_fn("arr_write_barrier", ft(void_ty, { ptr, val }), priv, [&](llvm::Function* F) {
+        auto is_obj_v = call("is_obj", F->getArg(1));
 
-        auto isObjBB = llvm::BasicBlock::Create(c, "is.obj");
-        auto noObjBB = llvm::BasicBlock::Create(c, "no.obj", F);
-        _b.CreateCondBr(isObjV, isObjBB, noObjBB);
+        auto is_obj_bb = llvm::BasicBlock::Create(c, "is.obj");
+        auto no_obj_bb = llvm::BasicBlock::Create(c, "no.obj", F);
+        _b.CreateCondBr(is_obj_v, is_obj_bb, no_obj_bb);
 
-        _b.SetInsertPoint(noObjBB);
+        _b.SetInsertPoint(no_obj_bb);
         _b.CreateRetVoid();
-        F->insert(F->end(), isObjBB);
-        _b.SetInsertPoint(isObjBB);
+        F->insert(F->end(), is_obj_bb);
+        _b.SetInsertPoint(is_obj_bb);
 
-        auto storage = RtArr::from_raw(*this, F->getArg(0)).storage();
+        auto storage = rt_arr_ref::from_raw(*this, F->getArg(0)).storage();
         storage.set_has_obj();
         call("gc_write_barrier", { F->getArg(1) });
         _b.CreateRetVoid();
     });
-    arrBarrier->addFnAttr(llvm::Attribute::NoUnwind);
-    arrBarrier->addParamAttr(0, llvm::Attribute::NonNull);
+    arr_barrier->addFnAttr(llvm::Attribute::NoUnwind);
+    arr_barrier->addParamAttr(0, llvm::Attribute::NonNull);
 }
 
 // -------------------------------------------------------------------------------------------------
 // Handle factories
 // -------------------------------------------------------------------------------------------------
 // TODO: can we remove the const cast somehow? its very ugly
-RtString runtime_bridge::str(llvm::Value* val) const {
-    return RtString::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "str.ptr"));
+rt_string_ref runtime_bridge::str(llvm::Value* val) const {
+    return rt_string_ref::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "str.ptr"));
 }
-RtArr runtime_bridge::arr(llvm::Value* val) const {
-    return RtArr::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "arr.ptr"));
+rt_arr_ref runtime_bridge::arr(llvm::Value* val) const {
+    return rt_arr_ref::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "arr.ptr"));
 }
-RtClosure runtime_bridge::closure(llvm::Value* val) const {
-    return RtClosure::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "closure.ptr"));
+rt_closure_ref runtime_bridge::closure(llvm::Value* val) const {
+    return rt_closure_ref::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "closure.ptr"));
 }
-RtInst runtime_bridge::inst(llvm::Value* val) const {
-    return RtInst::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "inst.ptr"));
+rt_inst_ref runtime_bridge::inst(llvm::Value* val) const {
+    return rt_inst_ref::from_raw(const_cast<runtime_bridge&>(*this), call("decode_obj", val, "inst.ptr"));
 }
-CompClass runtime_bridge::klass(llvm::Value* rawPtr) const {
-    return CompClass::from_raw(const_cast<runtime_bridge&>(*this), rawPtr);
+comp_class_ref runtime_bridge::klass(llvm::Value* raw_ptr) const {
+    return comp_class_ref::from_raw(const_cast<runtime_bridge&>(*this), raw_ptr);
 }
-RtArrStore runtime_bridge::arr_store(llvm::Value *rawPtr) const {
-    return RtArrStore::from_raw(const_cast<runtime_bridge&>(*this), rawPtr);
+rt_arr_store_ref runtime_bridge::arr_store(llvm::Value* raw_ptr) const {
+    return rt_arr_store_ref::from_raw(const_cast<runtime_bridge&>(*this), raw_ptr);
 }

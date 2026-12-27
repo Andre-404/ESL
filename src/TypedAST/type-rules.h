@@ -33,10 +33,10 @@ namespace types {
         vector<rule> member(const string& name);
         vector<rule> set_member(const string& name);
         vector<rule> call_method(const string& name);
-        vector<rule> is(const ClassType& klass);
+        vector<rule> is(const class_type& klass);
         vector<rule> make(alloc_site& site);
         // Null for functions of the program
-        const rule* native(const FunctionType& func);
+        const rule* native(const function_type& func);
     }
 
     // Shared types (parameters, results, fields, elements and globals) that some code has read, and what they were then
@@ -62,7 +62,7 @@ namespace types {
     // A call has one entry for each function that it can get to: the function, then what its parameters take
     vector<vector<type>> accepted_operands(const vector<rule>& rules, const type& called);
 
-    ankerl::unordered_dense::map<string, std::shared_ptr<FunctionType>>& native_functions();
+    ankerl::unordered_dense::map<string, std::shared_ptr<function_type>>& native_functions();
 
     // Only null and false are false in a condition
     constexpr kind_set FALSY = NIL | FALSE, TRUTHY = ANY & ~FALSY;

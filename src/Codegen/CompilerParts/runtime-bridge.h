@@ -9,7 +9,7 @@ class runtime_bridge {
     llvm::IRBuilder<>& _b;
     llvm::Module& _mod;
     llvm::DataLayout _DL;
-    std::array<llvm::StructType*, +bridge_ty::_count> _types{};
+    std::array<llvm::StructType*, +bridge_ty::_count> _types {};
     llvm::GlobalVariable* _gc_flag = nullptr;
 public:
     runtime_bridge(llvm::IRBuilder<>& b, llvm::Module& mod, const llvm::DataLayout& DL);
@@ -17,7 +17,7 @@ public:
     llvm::IRBuilder<>& b() const { return _b; }
     llvm::Module& mod() const { return _mod; }
     llvm::LLVMContext& ctx() const { return _b.getContext(); }
-    const llvm::DataLayout& DL() const { return _DL; }
+    const llvm::DataLayout& dl() const { return _DL; }
 
     // Needed for atomic access to pointers in objects/globals
     static constexpr llvm::Align ref_slot_align = llvm::Align::Constant<8>();
@@ -36,8 +36,8 @@ public:
     static constexpr const char* fixed_slot_md = "esl.fixed_slot";
 
     // An ESL Value: an opaque pointer in addrspace 1
-    static llvm::Type* eslValType(llvm::LLVMContext& ctx);
-    llvm::Type* eslValType() const { return eslValType(_b.getContext()); }
+    static llvm::Type* esl_val_type(llvm::LLVMContext& ctx);
+    llvm::Type* esl_val_type() const { return esl_val_type(_b.getContext()); }
 
     // Layouts
     llvm::StructType* sty(bridge_ty ty) const { return _types[+ty]; }
@@ -54,18 +54,18 @@ public:
     // Runtime + helper functions only, by name
     llvm::Function* fn(const std::string& name) const;
     llvm::CallInst* call(
-        const std::string& name, llvm::ArrayRef<llvm::Value*> args, const llvm::Twine& valName = ""
+        const std::string& name, llvm::ArrayRef<llvm::Value*> args, const llvm::Twine& val_name = ""
     ) const;
 
     // Handle factories. These decode the NaN-boxed Value; they do NOT typecheck it.
-    // For checked construction use RuntimeTypecheck::checked_*.
-    RtString str(llvm::Value* val) const;
-    RtArr arr(llvm::Value* val) const;
-    RtClosure closure(llvm::Value* val) const;
-    RtInst inst(llvm::Value* val) const;
+    // For checked construction use runtime_typecheck::checked_*.
+    rt_string_ref str(llvm::Value* val) const;
+    rt_arr_ref arr(llvm::Value* val) const;
+    rt_closure_ref closure(llvm::Value* val) const;
+    rt_inst_ref inst(llvm::Value* val) const;
     // Classes and rt_arr_stores are never NaN-boxed, so this takes the raw pointer.
-    CompClass klass(llvm::Value* rawPtr) const;
-    RtArrStore arr_store(llvm::Value* rawPtr) const;
+    comp_class_ref klass(llvm::Value* raw_ptr) const;
+    rt_arr_store_ref arr_store(llvm::Value* raw_ptr) const;
 
     // The gc::managed header as a constant, for compiler-emitted objects.
     llvm::Constant* const_header(object::rt_type type) const;

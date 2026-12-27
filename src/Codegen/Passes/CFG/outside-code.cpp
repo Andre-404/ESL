@@ -9,24 +9,24 @@ namespace {
     // Finds all functions, closures and classes
     struct declaration_finder : typed_ast_walker {
         // By how deep they are nested: functions and methods, then the closures in those, ...
-        vector<vector<FunctionType*>> functions;
+        vector<vector<function_type*>> functions;
         size_t depth = 0;
-        vector<ClassDecl*> classes;
+        vector<class_decl*> classes;
 
         explicit declaration_finder(const vector<typed_module_ptr>& modules) {
             for (auto& module : modules) walk(*module);
         }
-        void add(Function& func) {
+        void add(typed_function& func) {
             if (functions.size() == depth) functions.emplace_back();
-            functions[depth++].push_back(func.fnTy.get());
+            functions[depth++].push_back(func.fn_ty.get());
             walk(func.block);
             depth--;
         }
-        void visitFuncDecl(FuncDecl* decl) override { add(*decl->fn); }
-        void visitCreateClosureExpr(CreateClosureExpr* expr) override { add(*expr->fn); }
-        void visitClassDecl(ClassDecl* decl) override {
-            classes.push_back(decl);
-            for (auto& [method, slot] : decl->methods | std::views::values) add(*method.code);
+        void visit(func_decl& decl) override { add(*decl.fn); }
+        void visit(create_closure_expr& expr) override { add(*expr.fn); }
+        void visit(class_decl& decl) override {
+            classes.push_back(&decl);
+            for (auto& [method, slot] : decl.methods | std::views::values) add(*method.code);
         }
     };
 }
@@ -43,7 +43,7 @@ void CFG::infer_with_outside_code(const vector<typed_module_ptr>& modules) {
     declaration_finder program(modules);
 
     for (auto klass : program.classes)
-        for (auto& [method, slot] : klass->methods | std::views::values) method.code->fnTy->params[0] = klass->classType->instances;
+        for (auto& [method, slot] : klass->methods | std::views::values) method.code->fn_ty->params[0] = klass->class_type->instances;
     // Infers parameters for every function that gets called, unused code has empty types for params
     // Outer functions go first, whether a call to a closure can run depends on the parameters around it
     for (auto& level : program.functions) {
@@ -58,12 +58,12 @@ void CFG::infer_with_outside_code(const vector<typed_module_ptr>& modules) {
 
     for (auto& module : modules)
         for (auto& global : module->globals)
-            set_any_if_unused(global->declType);
+            set_any_if_unused(global->decl_type);
 
     for (auto klass : program.classes) {
-        for (auto& field : klass->classType->fields | std::views::values) set_any_if_unused(field.values);
+        for (auto& field : klass->class_type->fields | std::views::values) set_any_if_unused(field.values);
         // Another class can override it
-        for (auto& method : klass->classType->methods | std::views::values) set_any_if_unused(method.func->result);
+        for (auto& method : klass->class_type->methods | std::views::values) set_any_if_unused(method.func->result);
     }
     // Whatever is still only null is ANY now, this updates the code that uses it
     infer_types(modules);

@@ -1,5 +1,5 @@
 #pragma once
-#include "../moduleDefs.h"
+#include "../module-defs.h"
 #include <memory>
 #include <optional>
 #include <utility>
@@ -142,7 +142,7 @@ namespace AST {
     }
 
     struct ast_module {
-        File* file;
+        source_file* file;
         // Dotted module name, e.g. util.strings
         string name;
         // `import a.b [as c]`: c, or b without 'as', to the module
@@ -454,7 +454,7 @@ namespace AST {
         // The 'override' keyword, type NONE without it
         Token override;
         unique_ptr<func_decl> method;
-        bool overrides = override.type == TokenType::OVERRIDE;
+        bool overrides = override.type == token_type::OVERRIDE;
     };
 
     struct class_field {
@@ -480,6 +480,6 @@ namespace AST {
 
     inline bool is_this(const ast_node_ptr& node) {
         auto name = as<name_expr>(node);
-        return name && name->name.ident.type == TokenType::THIS;
+        return name && name->name.ident.type == token_type::THIS;
     }
 }

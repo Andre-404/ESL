@@ -28,7 +28,7 @@ namespace object {
         FILE_STATE,
         SOCKET_STATE
     };
-    inline constexpr unsigned operator+ (rt_type const val) { return static_cast<byte>(val); }
+    inline constexpr unsigned operator+(rt_type const val) { return static_cast<byte>(val); }
 
     class rt_obj : public gc::managed {
     public:

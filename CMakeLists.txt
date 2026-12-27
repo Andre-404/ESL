@@ -64,10 +64,10 @@ add_executable(ESL
         src/main.cpp
         src/Codegen/compiler.cpp
         src/Codegen/checked-compiler.cpp
-        src/ErrorHandling/errorHandler.h
-        src/ErrorHandling/errorHandler.cpp
+        src/ErrorHandling/error-handler.h
+        src/ErrorHandling/error-handler.cpp
         src/Runtime/Objects/objects.h
-        src/AST/ASTDefs.h
+        src/AST/ast-defs.h
         src/AST/ast-walker.h
         src/Preprocessing/scanner.h
         src/Preprocessing/scanner.cpp
@@ -78,10 +78,10 @@ add_executable(ESL
         src/Runtime/oldNativeFunctions.h
         src/Runtime/oldNativeFunctions.cpp
         src/Includes/unorderedDense.h
-        src/SemanticAnalysis/semanticAnalyzer.h
-        src/SemanticAnalysis/semanticAnalyzer.cpp
-        src/Runtime/JIT/JIT.h
-        src/Runtime/LLVMHelperExports.h
+        src/SemanticAnalysis/semantic-analyzer.h
+        src/SemanticAnalysis/semantic-analyzer.cpp
+        src/Runtime/JIT/jit.h
+        src/Runtime/llvm-helper-exports.h
         src/TypedAST/types.h
         src/TypedAST/typed-ast-defs.h
         src/TypedAST/type-rules.h
@@ -104,21 +104,21 @@ add_executable(ESL
         src/Parsing/modules.cpp
         src/Includes/rpmalloc/rpmalloc.c
         src/Codegen/debug-emitter.cpp
-        src/Runtime/JIT/JIT.cpp
-        src/Runtime/JIT/DebugInfoPlugin.cpp
+        src/Runtime/JIT/jit.cpp
+        src/Runtime/JIT/debug-info-plugin.cpp
         src/Codegen/Passes/AST/ast-verifier.cpp
         src/Codegen/Passes/CFG/infer-types.cpp
         src/Codegen/Passes/CFG/outside-code.cpp
         src/Codegen/Passes/CFG/type-errors.cpp
         src/Codegen/Passes/CFG/unused-functions.cpp
         src/Codegen/Passes/CFG/definite-assignment.cpp
-        src/Codegen/CompilerParts/ComptimeValues.cpp
+        src/Codegen/CompilerParts/comptime-values.cpp
         src/Codegen/CompilerParts/runtime-typecheck.cpp
         src/Codegen/CompilerParts/type-helper.cpp
         src/Codegen/CompilerParts/inst-builder.cpp
         src/Codegen/CompilerParts/bridge-objects.cpp
-        src/Codegen/CompilerParts/RuntimeBridge.cpp
-        src/Codegen/CompilerParts/Optimizer.cpp
+        src/Codegen/CompilerParts/runtime-bridge.cpp
+        src/Codegen/CompilerParts/optimizer.cpp
         src/Runtime/ConcurrentGC/os/os-memory.cpp
         src/Runtime/ConcurrentGC/os/os-time.cpp
         src/Runtime/ConcurrentGC/allocator/gc-bits.cpp

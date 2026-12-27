@@ -1,2 +1,2 @@
-#include "../Runtime/nativeFunctionsExports.h"
-#include "../Runtime/LLVMHelperExports.h"
+#include "../Runtime/native-functions-exports.h"
+#include "../Runtime/llvm-helper-exports.h"

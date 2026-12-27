@@ -1,8 +1,8 @@
 #pragma once
-#include "../moduleDefs.h"
+#include "../module-defs.h"
 
-namespace errorHandler {
-    class ErrorHandler;
+namespace error_handling {
+    class error_handler;
 }
 
-vector<Token> tokenize(File* file, errorHandler::ErrorHandler& errors);
+vector<Token> tokenize(source_file* file, error_handling::error_handler& errors);

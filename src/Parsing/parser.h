@@ -1,5 +1,5 @@
 #pragma once
-#include "../AST/ASTDefs.h"
+#include "../AST/ast-defs.h"
 #include "macros.h"
 #include "token-cursor.h"
 
@@ -50,7 +50,7 @@ namespace AST {
         // Parses the class after 'new', 'is' or ':', empty if it isn't a name
         std::optional<qualified_name> parse_class_name(precedence min);
         // Parses expressions separated by ',' and the closing token, msg is the error if it's missing
-        vector<ast_node_ptr> parse_expr_list(TokenType close, string_view msg);
+        vector<ast_node_ptr> parse_expr_list(token_type close, string_view msg);
 
         // In statements.cpp
         ast_node_ptr parse_statement();
@@ -73,7 +73,7 @@ namespace AST {
         unique_ptr<case_stmt> parse_case(const Token& keyword);
         ast_node_ptr parse_return(const Token& keyword);
     public:
-        parser(std::span<const Token> tokens, const macro_table& macros, errorHandler::ErrorHandler* errors,
+        parser(std::span<const Token> tokens, const macro_table& macros, error_handling::error_handler* errors,
             meta_vars* vars = nullptr) : token_cursor(tokens, errors), _macros(macros), _meta_vars(vars) {}
 
         // Parses an expression made of operators that bind tighter than min
