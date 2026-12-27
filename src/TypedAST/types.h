@@ -3,7 +3,9 @@
 #include "../Includes/unorderedDense.h"
 #include <algorithm>
 #include <memory>
+#include <numeric>
 #include <ranges>
+#include <unordered_set>
 #include <utility>
 
 namespace types {
@@ -61,6 +63,41 @@ namespace types {
         alloc_site* part_of = nullptr;
     };
 
+    using site_set = ankerl::unordered_dense::set<alloc_site*>;
+
+    // All sets of sites that types use
+    // A set never changes, and equal sets are the same object, so types compare them by address
+    class site_set_table {
+        struct hash {
+            // The order of the sites doesn't matter
+            size_t operator()(const site_set& sites) const {
+                return std::transform_reduce(
+                    sites.begin(), sites.end(), size_t(0), std::plus(), ankerl::unordered_dense::hash<alloc_site*>()
+                );
+            }
+        };
+        // Not an ankerl set, since that moves its elements when it grows and types point to them
+        std::unordered_set<site_set, hash> _sets;
+        // _unions[a][b] is the result of unite(a, b), so that the same set isn't copied and hashed again
+        ankerl::unordered_dense::map<const site_set*, ankerl::unordered_dense::map<const site_set*, const site_set*>> _unions;
+    public:
+        // Returns the set in the table that has these sites, adds it if there is none
+        const site_set* intern(site_set sites) { return &*_sets.insert(std::move(sites)).first; }
+        const site_set* unite(const site_set* a, const site_set* b) {
+            if (a == b || b->empty()) return a;
+            if (a->empty()) return b;
+            auto [known, is_new] = _unions[a].try_emplace(b);
+            if (is_new) {
+                auto both = *a;
+                both.insert(b->begin(), b->end());
+                known->second = intern(std::move(both));
+            }
+            return known->second;
+        }
+    };
+    inline site_set_table site_sets;
+    inline const site_set* const NO_SITES = site_sets.intern({});
+
     // Union of all types an expression can possibly have,
     // needs to be a union because of a case like `x ? nil : [1]`
     // Empty if it never has one, e.g. a parameter of a function that's never called
@@ -69,22 +106,30 @@ namespace types {
         // Other kinds are unknown values from outside of the program, e.g. ANY. Everything that comes out of those is ANY too
         kind_set _simple;
         // Arrays, hashmaps, functions and instances that are made at these sites
-        ankerl::unordered_dense::set<alloc_site*> _sites;
+        const site_set* _sites = NO_SITES;
 
         bool contains(alloc_site* site) const {
-            return _simple & site->value_kind || _sites.contains(site) || _sites.contains(site->part_of);
+            return _simple & site->value_kind || _sites->contains(site) || _sites->contains(site->part_of);
+        }
+        // The sites of this type for which keep is true
+        const site_set* filter(const auto& keep) const {
+            // Faster than making the same set again
+            if (std::ranges::all_of(*_sites, keep)) return _sites;
+            return site_sets.intern(*_sites | std::views::filter(keep) | std::ranges::to<site_set>());
         }
     public:
         // Empty. Explicit so that `{}` isn't a type, it looks like "unknown" but that's ANY
         explicit type() = default;
         type(kind_set kinds) : _simple(kinds) {}
         type(kind kind) : _simple(kind) {}
-        type(alloc_site& site) : _sites({ &site }) {}
+        type(alloc_site& site) : _sites(site_sets.intern({ &site })) {}
+        bool operator==(const type&) const = default;
 
-        bool empty() const { return !_simple && _sites.empty(); }
+        bool empty() const { return !_simple && _sites->empty(); }
         kind_set kinds() const {
             kind_set result = _simple;
-            for (auto site : _sites) result = result | site->value_kind;
+            for (auto site : *_sites)
+                result = result | site->value_kind;
             return result;
         }
         // True if kinds() is a subset of kinds
@@ -94,23 +139,21 @@ namespace types {
         // If it returns true it means that this type can be any possible
         // function/instance/array/hashmap
         bool has_unknown_site(kind_set kinds) const { return bool(_simple & kinds); }
-        const auto& sites() const { return _sites; }
+        const auto& sites() const { return *_sites; }
 
         // Returns whether the type changed
         bool unite(const type& other) {
-            auto simple = _simple;
-            auto count = _sites.size();
+            auto before = *this;
             _simple = _simple | other._simple;
-            // Copying the whole set is faster than adding its sites one by one
-            if (_sites.empty() && !other._sites.empty()) _sites = other._sites;
-            else _sites.insert(other._sites.begin(), other._sites.end());
-            return simple != _simple || count != _sites.size();
+            _sites = site_sets.unite(_sites, other._sites);
+            return *this != before;
         }
         // Values that are in both types, intersection(ARRAY) are all arrays in this type
         type intersection(const type& other) const {
             type result(_simple & other._simple);
-            for (auto site : _sites) if (other.contains(site)) result._sites.insert(site);
-            for (auto site : other._sites) if (contains(site)) result._sites.insert(site);
+            auto from_this = filter([&](auto site) { return other.contains(site); });
+            auto from_other = other.filter([&](auto site) { return contains(site); });
+            result._sites = site_sets.unite(from_this, from_other);
             return result;
         }
         // Values of this type that aren't in the other one
@@ -118,7 +161,7 @@ namespace types {
         // cannot take out a specific instance (say class A specifically)
         type difference(const type& other) const {
             type result(_simple & ~other._simple);
-            for (auto site : _sites) if (!other.contains(site)) result._sites.insert(site);
+            result._sites = filter([&](auto site) { return !other.contains(site); });
             return result;
         }
     };
